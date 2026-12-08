@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Linking, View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, Alert, Image, ScrollView, ActivityIndicator } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import OfflineMap from '../../components/offlineMap';
@@ -1298,7 +1299,7 @@ export default function RescuerMapScreen() {
 
       {/* Hazard Submission Modal */}
       <Modal visible={Boolean(pendingCoords)} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
+        <KeyboardSafe style={styles.modalBackdrop}>
           <View style={styles.dialog}>
             <Text style={styles.dialogTitle}>REPORT A HAZARD</Text>
             <View style={{ gap: 6, marginVertical: 10 }}>
@@ -1320,7 +1321,7 @@ export default function RescuerMapScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
 
       <BottomNav />

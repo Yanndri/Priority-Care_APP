@@ -20,6 +20,7 @@ export default function RescuerLayout() {
       <Stack.Screen name="map" />
       <Stack.Screen name="alerts" />
       <Stack.Screen name="profile" />
+      <Stack.Screen name="hall" />
     </Stack>
     </>
   );

@@ -2,6 +2,7 @@
 // on the way, or has arrived somewhere. Feeds the web console's Pre-emptive Evacuation page.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, TextInput, Alert, ActivityIndicator } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { getMyPreemptive, reportMyPreemptive, onLiveSignal } from '../../services/api';
@@ -118,7 +119,8 @@ export default function EvacuateScreen() {
       {!data && !error ? (
         <ActivityIndicator style={{ marginTop: 40 }} size="large" color="#1D4ED8" />
       ) : (
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 + insets.bottom, gap: 14 }}>
+        <KeyboardSafe>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 + insets.bottom, gap: 14 }} keyboardShouldPersistTaps="handled">
           {error && <Text style={styles.error}>{error}</Text>}
 
           {data?.active_event ? (
@@ -209,6 +211,7 @@ export default function EvacuateScreen() {
             </>
           )}
         </ScrollView>
+        </KeyboardSafe>
       )}
     </View>
   );

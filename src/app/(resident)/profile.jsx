@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, Image, Modal, Alert, ActivityIndicator } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useNavigation } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
@@ -12,6 +13,7 @@ import {
 } from '../../services/api';
 import HomeLocationPicker from '../../components/HomeLocationPicker';
 import ChangePasscode from '../../components/ChangePasscode';
+import HubSetting from '../../components/HubSetting';
 
 // What the screen edits, built from get_my_profile.
 function formFromProfile(profile) {
@@ -230,6 +232,7 @@ export default function ResidentProfileScreen() {
         </View>
       </View>
 
+      <KeyboardSafe>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* 1. Residence & Contact Details */}
         <View style={styles.card}>
@@ -364,7 +367,10 @@ export default function ResidentProfileScreen() {
             </Text>
           )}
         </TouchableOpacity>
+
+        <HubSetting />
       </ScrollView>
+      </KeyboardSafe>
 
       {/* Full-Screen Image Preview Modal */}
       <HomeLocationPicker
@@ -406,7 +412,7 @@ export default function ResidentProfileScreen() {
 
       {/* Add / Edit Member Modal Dialog */}
       <Modal visible={Boolean(draft)} transparent animationType="fade">
-        <View style={styles.modalBg}>
+        <KeyboardSafe style={styles.modalBg}>
           <View style={styles.dialog}>
             <View style={styles.rowBetween}>
               <Text style={styles.dialogTitle}>{draft?.id ? '✏️ Edit Family Member' : '➕ Add Family Member'}</Text>
@@ -446,7 +452,7 @@ export default function ResidentProfileScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
 
       <BottomNav />

@@ -3,6 +3,7 @@
 // the current step; the last step shows a review and creates the account.
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, Alert, Image, Modal, ActivityIndicator } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -482,6 +483,7 @@ export default function RegisterScreen() {
         </View>
       </View>
 
+      <KeyboardSafe>
       <ScrollView ref={scrollRef} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         {body}
       </ScrollView>
@@ -501,6 +503,7 @@ export default function RegisterScreen() {
           {submitting ? <ActivityIndicator color="#FFF" /> : <Text style={styles.btnMainText}>{isLast ? 'Create my account' : 'Next'}</Text>}
         </TouchableOpacity>
       </View>
+      </KeyboardSafe>
 
       <HomeLocationPicker
         visible={pickerOpen}
@@ -545,7 +548,7 @@ export default function RegisterScreen() {
 
       {/* Add / edit a household member */}
       <Modal visible={Boolean(draft)} transparent animationType="fade" onRequestClose={() => setDraft(null)}>
-        <View style={styles.modalOverlay}>
+        <KeyboardSafe style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>{draft?.id ? 'Edit person' : 'Add a person'}</Text>
             <Label>Full name</Label>
@@ -565,7 +568,7 @@ export default function RegisterScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
     </View>
   );

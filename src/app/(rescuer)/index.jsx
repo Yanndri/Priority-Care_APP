@@ -1,11 +1,37 @@
 import SosDetails from '../../components/SosDetails';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import BottomNav from '../../components/BottomNav';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
 import { sortResidentsByVPI, getVPITheme } from '../../utils/vpi';
+import { useSession } from '../../components/SessionProvider';
+import { rescuerHubFetch, getRescuerHubStatus } from '../../lib/localHub';
+
+// How many SOS the barangay hall's WiFi hub is holding, for the red badge on "Hall SOS".
+// Only asks when the hall allowed this phone; null when there is nothing to show.
+function useHallSosCount(profile) {
+  const [count, setCount] = useState(null);
+  useEffect(() => {
+    if (!profile?.uid) return undefined;
+    let stop = false;
+    const ask = async () => {
+      try {
+        const status = await getRescuerHubStatus(profile);
+        if (status.status !== 'allowed') { if (!stop) setCount(null); return; }
+        const data = await rescuerHubFetch(profile, '/api/rescuer/sos');
+        if (!stop) setCount((data?.sos || []).length);
+      } catch {
+        if (!stop) setCount(null); // not on the hall WiFi right now
+      }
+    };
+    ask();
+    const timer = setInterval(ask, 15000);
+    return () => { stop = true; clearInterval(timer); };
+  }, [profile?.uid]);
+  return count;
+}
 
 function getDistanceMeters(lat1, lon1, lat2, lon2) {
   if (!lat1 || !lon1 || !lat2 || !lon2) return 0;
@@ -23,6 +49,8 @@ export default function RescuerDispatchScreen() {
   const router = useRouter();
   const [filter, setFilter] = useState('ALL');
   const feed = useRescuerFeed();
+  const { profile } = useSession();
+  const hallCount = useHallSosCount(profile);
   const unitLabel = feed.me?.unitLabel || '—';
 
   // Filter: calls assigned to my unit first, then my barangay, then all of Cordova (mutual aid).
@@ -62,10 +90,27 @@ export default function RescuerDispatchScreen() {
           <Text style={styles.sub}>MY UNIT: {unitLabel.toUpperCase()}</Text>
           <Text style={styles.title}>SOS calls ({sorted.length})</Text>
         </View>
-        <TouchableOpacity style={styles.mapBtn} onPress={() => router.replace('/(rescuer)/map')}>
-          <Text style={styles.mapBtnText}>🗺️ Map</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <TouchableOpacity style={[styles.mapBtn, styles.hallBtn]} onPress={() => router.push('/(rescuer)/hall')}>
+            <Text style={styles.mapBtnText}>🏛️ Hall SOS</Text>
+            {hallCount > 0 && (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{hallCount > 99 ? '99+' : hallCount}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.mapBtn} onPress={() => router.replace('/(rescuer)/map')}>
+            <Text style={styles.mapBtnText}>🗺️ Map</Text>
+          </TouchableOpacity>
+        </View>
       </View>
+
+      {/* No internet: the barangay hall's WiFi hub still has the SOS phones sent to it. */}
+      {feed.error ? (
+        <TouchableOpacity style={styles.hallBanner} onPress={() => router.push('/(rescuer)/hall')} activeOpacity={0.85}>
+          <Text style={styles.hallBannerText}>📶 No internet. On the hall WiFi? Open the hall's SOS list →</Text>
+        </TouchableOpacity>
+      ) : null}
 
       {/* Assigned to me / my barangay / all of Cordova */}
       {true && (
@@ -221,6 +266,12 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: '900', color: '#0F172A' },
   mapBtn: { backgroundColor: '#1E3A8A', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 },
   mapBtnText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+  hallBtn: { backgroundColor: '#0F766E' },
+  badge: { position: 'absolute', top: -7, right: -7, minWidth: 19, height: 19, borderRadius: 10, paddingHorizontal: 4,
+    backgroundColor: '#DC2626', borderWidth: 2, borderColor: '#FFF', alignItems: 'center', justifyContent: 'center' },
+  badgeText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
+  hallBanner: { backgroundColor: '#FEF3C7', paddingHorizontal: 14, paddingVertical: 9, borderBottomWidth: 1, borderColor: '#FDE68A' },
+  hallBannerText: { color: '#92400E', fontSize: 12, fontWeight: '800' },
   filterRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#FFF' },
   chip: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 16, backgroundColor: '#F1F5F9' },
   chipActive: { backgroundColor: '#1E3A8A' },

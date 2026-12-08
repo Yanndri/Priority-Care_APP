@@ -2,6 +2,7 @@
 // After staff reset a forgotten PIN on the website, the resident uses this to pick their own.
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal, ActivityIndicator, Alert } from 'react-native';
+import KeyboardSafe from './KeyboardSafe';
 import { changeMyPasscode } from '../services/api';
 
 const WEAK_PINS = /^(\d)\1{5}$|^(012345|123456|234567|345678|456789|987654|876543|765432|654321|543210)$/;
@@ -56,7 +57,7 @@ export default function ChangePasscode({ isResident, style }) {
         <Text style={styles.buttonText}>🔑 Change {word}</Text>
       </TouchableOpacity>
       <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
-        <View style={styles.backdrop}>
+        <KeyboardSafe style={styles.backdrop}>
           <View style={styles.card}>
             <Text style={styles.title}>Change {word}</Text>
             {field(current, setCurrent, `Current ${word}`)}
@@ -72,7 +73,7 @@ export default function ChangePasscode({ isResident, style }) {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
     </>
   );

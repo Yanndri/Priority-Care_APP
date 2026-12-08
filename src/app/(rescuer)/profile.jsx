@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Alert, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import BottomNav from '../../components/BottomNav';
 import ChangePasscode from '../../components/ChangePasscode';
+import KeyboardSafe from '../../components/KeyboardSafe';
+import RescuerHubConnect from '../../components/RescuerHubConnect';
 import { useSession } from '../../components/SessionProvider';
 import { signOut } from '../../services/api';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
@@ -62,7 +64,8 @@ export default function RescuerProfileScreen() {
         <Text style={styles.title}>{unitNames || 'No unit assigned'}</Text>
       </View>
 
-      <View style={{ padding: 16, gap: 12, flex: 1 }}>
+      <KeyboardSafe>
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12, flexGrow: 1 }} keyboardShouldPersistTaps="handled">
         {/* Status, worked out from the unit's tickets */}
         <View style={styles.card}>
           <Text style={styles.label}>MY STATUS</Text>
@@ -102,11 +105,15 @@ export default function RescuerProfileScreen() {
           )}
         </View>
 
+        {/* Barangay hall WiFi hub: works with no internet once the hall allows this phone */}
+        <RescuerHubConnect profile={profile} />
+
         <View style={{ marginTop: 'auto' }}><ChangePasscode isResident={false} /></View>
         <TouchableOpacity style={[styles.logoutBtn, { marginTop: 0 }]} onPress={handleSignOut}>
           <Text style={styles.logoutText}>Sign out</Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
+      </KeyboardSafe>
       <BottomNav />
     </View>
   );

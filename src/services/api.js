@@ -117,6 +117,7 @@ async function assertRole(role) {
 // Signing out also removes the responder's saved offline copy of residents (rescuerFeed.js).
 export const signOut = async () => {
   await AsyncStorage.removeItem('pc.rescuerFeed.v1').catch(() => {});
+  await AsyncStorage.removeItem('pc.residentHome.v1').catch(() => {});
   return supabase.auth.signOut();
 };
 export const getMyProfile = () => call(supabase.rpc('get_my_profile'));

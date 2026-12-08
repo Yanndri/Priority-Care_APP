@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, Modal, ActivityIndicator, RefreshControl, TextInput } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import BottomNav from '../../components/BottomNav';
 import { useSession } from '../../components/SessionProvider';
 import { EMERGENCY_TYPES } from '../../constants/options';
@@ -15,6 +17,7 @@ import AtCentreCard from '../../components/AtCentreCard';
 import { useMyRescue, RescueStatusCard } from '../../components/RescueWatcher';
 import { getCurrentCoords, distanceMeters, formatDistance, shelterLoad } from '../../lib/location';
 import { isInCordova } from '../../lib/cordovaArea';
+import { sendSosToHub, sendCancelToHub, isNoConnection, getHubSosStatus, hallLineFromNote, noteWithoutHub } from '../../lib/localHub';
 
 const clock = (iso) => {
   if (!iso) return '';
@@ -25,6 +28,8 @@ const clock = (iso) => {
 // Last loaded data, kept while the app runs. Switching tabs from another screen remounts this
 // screen; starting from the cached state stops the "no emergency" view flashing before the reload.
 let cache = { uid: null };
+// The same data saved on the phone, so the app opened with no internet still shows the SOS button.
+const SAVED_KEY = 'pc.residentHome.v1';
 
 // Quick taps for a panicking resident, matched to the emergency (the type itself is already sent).
 // Situations only, no illnesses (scope rule).
@@ -53,6 +58,7 @@ export default function ResidentDashboard() {
   const [activeTab, setActiveTab] = useState(params.tab || 'SOS');
   const [sos, setSos] = useState(cached?.sos ?? null);
   const [loaded, setLoaded] = useState(Boolean(cached));
+  const [restored, setRestored] = useState(Boolean(cached)); // saved data read back (so it is not overwritten first)
   const [selectedEmergency, setSelectedEmergency] = useState(EMERGENCY_TYPES[0]);
   // Optional note so the MDRRMO knows what to bring (water level, who can't walk, injuries).
   // Optional details, asked on the confirm sheet after SEND SOS (tap chips and/or type).
@@ -76,7 +82,11 @@ export default function ResidentDashboard() {
   const load = useCallback(async () => {
     try {
       const [mySos, household, map] = await Promise.all([getMySos(), getHouseholdStatus(), getPublicMap()]);
-      setSos(mySos);
+      // An SOS still waiting on the hall laptop is not on the website yet: keep showing it
+      // until the hub says it was uploaded (or 6 hours pass).
+      setSos((cur) => (cur?.via_hub && cur.status === 'active' && mySos?.status !== 'active'
+        && !(mySos && new Date(mySos.created_at) >= new Date(cur.created_at))
+        && (cur.hub_status ?? 'queued') === 'queued' && Date.now() - new Date(cur.created_at).getTime() < 6 * 3600e3 ? cur : mySos));
       setPeople(household?.people || []);
       setCenters(map?.centers || []);
       // Only declarations for the resident's own barangay.
@@ -88,12 +98,32 @@ export default function ResidentDashboard() {
       setLastSynced(clock(new Date().toISOString()));
     } catch {
       setIsOffline(true);
+      // No internet: show the screen anyway (the last saved data, or an empty one) so the SOS
+      // button is there. An SOS then goes through the barangay WiFi hub.
+      setLoaded(true);
     }
   }, [profile?.resident?.barangay_id]);
 
   useEffect(() => {
-    if (loaded && profile?.uid) cache = { uid: profile.uid, sos, people, centers, events, plan };
-  }, [loaded, profile?.uid, sos, people, centers, events, plan]);
+    if (!loaded || !restored || !profile?.uid) return;
+    cache = { uid: profile.uid, sos, people, centers, events, plan };
+    AsyncStorage.setItem(SAVED_KEY, JSON.stringify(cache)).catch(() => {});
+  }, [loaded, restored, profile?.uid, sos, people, centers, events, plan]);
+
+  // Opened fresh with no internet: start from what was saved on the phone last time.
+  useEffect(() => {
+    if (cached || !profile?.uid) return;
+    AsyncStorage.getItem(SAVED_KEY).then((text) => {
+      const saved = text ? JSON.parse(text) : null;
+      if (!saved || saved.uid !== profile.uid) return;
+      setSos((cur) => cur ?? saved.sos ?? null);
+      setPeople((cur) => (cur.length ? cur : saved.people || []));
+      setCenters((cur) => (cur.length ? cur : saved.centers || []));
+      setEvents((cur) => (cur.length ? cur : saved.events || []));
+      setPlan((cur) => cur ?? saved.plan ?? null);
+    }).catch(() => {}).finally(() => setRestored(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.uid]);
 
   useEffect(() => {
     if (params.tab) setActiveTab(params.tab);
@@ -110,6 +140,22 @@ export default function ResidentDashboard() {
     const timer = setInterval(load, 20000);
     return () => { unsubscribe(); unsignal(); clearInterval(timer); };
   }, [load]);
+
+  // SOS sent through the barangay WiFi hub: ask the hub every 10 s what the hall answered
+  // (🚑 Help is on the way / ✅ Rescued) and whether it reached the website yet.
+  const hubSosId = sos?.via_hub && sos?.status === 'active' ? sos.hub_sos_id : null;
+  useEffect(() => {
+    if (!hubSosId) return undefined;
+    let stop = false;
+    const ask = () => getHubSosStatus(hubSosId).then((data) => {
+      if (stop) return;
+      setSos((cur) => (cur && cur.hub_sos_id === hubSosId
+        ? { ...cur, hall: data.hall || null, hub_status: data.status } : cur));
+    }).catch(() => {});
+    ask();
+    const timer = setInterval(ask, 10000);
+    return () => { stop = true; clearInterval(timer); };
+  }, [hubSosId]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -130,7 +176,33 @@ export default function ResidentDashboard() {
     try {
       const note = [...sosChips, sosNote.trim()].filter(Boolean).join(', ');
       const coords = await getCurrentCoords({ precise: true });
-      setSos(await raiseSos(selectedEmergency.id, coords, note, { headcount: sosTotal, withMembers: sosWith }));
+      let sent;
+      try {
+        // A router with WiFi but no mobile data can leave the request hanging, so give up after 12 s.
+        sent = await Promise.race([
+          raiseSos(selectedEmergency.id, coords, note, { headcount: sosTotal, withMembers: sosWith }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('The server timed out.')), 12000)),
+        ]);
+      } catch (e) {
+        if (!isNoConnection(e)) throw e;
+        // No internet: hand the SOS to the barangay WiFi hub, which uploads it when internet returns.
+        let hubReply;
+        try {
+          hubReply = await sendSosToHub({ profile, type: selectedEmergency.id, coords, note, headcount: sosTotal, withMembers: sosWith });
+        } catch (hubError) {
+          throw new Error(`No internet, and the barangay WiFi hub was not reached either.
+${hubError.message}`);
+        }
+        // Show it as active (so it can be canceled, and not sent twice) until the app is back online.
+        setSos({ status: 'active', via_hub: true, hub_sos_id: hubReply?.id, alert_type: selectedEmergency.id,
+                 created_at: new Date().toISOString(), headcount: sosTotal, alert_level: '–', note });
+        setSosNote('');
+        setSosChips([]);
+        Alert.alert('SOS sent to the barangay hall ✅',
+          'There is no internet, so your SOS went to the barangay hall over its WiFi. Staff there can see it now, and it goes to the responders as soon as the internet is back. Stay where you are if it is safe.');
+        return;
+      }
+      setSos(sent);
       setSosNote('');
       setSosChips([]);
       if (!coords) Alert.alert('SOS sent', 'Location was not available, so your registered home location was sent instead.');
@@ -149,8 +221,25 @@ export default function ResidentDashboard() {
     setCancelModalVisible(false);
     setBusy(true);
     try {
-      setSos(await cancelSos(reason));
-      Alert.alert('SOS canceled ✅', 'The responders were told your household no longer needs rescue.');
+      try {
+        if (sos?.via_hub) throw new Error('No connection to the server.');
+        setSos(await Promise.race([
+          cancelSos(reason),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('The server timed out.')), 12000)),
+        ]));
+        Alert.alert('SOS canceled ✅', 'The responders were told your household no longer needs rescue.');
+      } catch (e) {
+        if (!isNoConnection(e)) throw e;
+        // No internet: cancel through the barangay WiFi hub, which tells the website when internet returns.
+        try {
+          await sendCancelToHub({ profile, reason, alertId: sos?.alert_id, sosId: sos?.hub_sos_id });
+        } catch (hubError) {
+          throw new Error(`No internet, and the barangay WiFi hub was not reached either.
+${hubError.message}`);
+        }
+        setSos({ ...sos, status: 'cancelled', app_status: 'CANCELLED', cancel_reason: reason });
+        Alert.alert('SOS canceled ✅', 'There is no internet, so the barangay hall was told over its WiFi. The responders get it as soon as the internet is back.');
+      }
     } catch (e) {
       Alert.alert('Could not cancel', e.message);
     } finally {
@@ -316,10 +405,26 @@ export default function ResidentDashboard() {
               <Text style={styles.activeSosSub}>
                 Sent at {clock(sos.created_at)} • {sos.headcount} person(s) • Priority level {sos.alert_level}
               </Text>
-              {sos.note ? <Text style={styles.activeSosSub}>📝 Your note: {sos.note}</Text> : null}
+              {noteWithoutHub(sos.note) ? <Text style={styles.activeSosSub}>📝 Your note: {noteWithoutHub(sos.note)}</Text> : null}
 
               <View style={styles.trackerBox}>
-                <Text style={styles.stepDone}>✓ 1. SOS sent to the MDRRMO</Text>
+                <Text style={styles.stepDone}>
+                  {!sos.via_hub ? '✓ 1. SOS sent to the MDRRMO'
+                    : sos.hub_status === 'synced' ? '✓ 1. SOS sent to the barangay hall, and it has reached the MDRRMO'
+                    : '✓ 1. SOS sent to the barangay hall over its WiFi (it reaches the MDRRMO when the internet is back)'}
+                </Text>
+                {(() => {
+                  // The barangay hall's answer: from the hub while offline, or from the note once online.
+                  const hall = sos.hall?.text
+                    ? `${sos.hall.text}${sos.hall.at_ms ? ` at ${clock(new Date(sos.hall.at_ms).toISOString())}` : ''}`
+                    : hallLineFromNote(sos.note);
+                  return hall ? (
+                    <View style={[styles.hallBox, /Rescued/.test(hall) && styles.hallBoxDone]}>
+                      <Text style={styles.hallLabel}>BARANGAY HALL SAYS</Text>
+                      <Text style={styles.hallText}>{hall}</Text>
+                    </View>
+                  ) : null;
+                })()}
                 <Text style={sos.ticket ? styles.stepDone : styles.stepActive}>
                   {sos.ticket ? `✓ 2. ${sos.ticket.unit_name || 'Rescue team'} assigned (${sos.ticket.status.replace('_', ' ')})` : '● 2. Waiting for a rescue team to be assigned'}
                 </Text>
@@ -422,7 +527,7 @@ export default function ResidentDashboard() {
       {/* Cancel SOS dialog */}
       {/* Confirm SOS: optional details for the MDRRMO and responders, then send */}
       <Modal visible={confirmVisible} transparent animationType="slide" onRequestClose={() => setConfirmVisible(false)}>
-        <View style={styles.sheetBg}>
+        <KeyboardSafe style={styles.sheetBg}>
           <ScrollView style={styles.sheet} contentContainerStyle={{ paddingBottom: 28 }}>
             <Text style={styles.sheetTitle}>{selectedEmergency.icon} Send {selectedEmergency.label} SOS?</Text>
             <Text style={styles.sheetSub}>Your location will be sent to the MDRRMO.</Text>
@@ -479,7 +584,7 @@ export default function ResidentDashboard() {
               <Text style={styles.sheetCancelText}>Cancel</Text>
             </TouchableOpacity>
           </ScrollView>
-        </View>
+        </KeyboardSafe>
       </Modal>
 
       <Modal visible={cancelModalVisible} transparent animationType="fade">
@@ -583,6 +688,10 @@ const styles = StyleSheet.create({
   trackerBox: { backgroundColor: '#FFF', borderRadius: 8, padding: 10, marginVertical: 10, gap: 6 },
   stepDone: { fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.bold, color: '#16A34A' },
   stepActive: { fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.bold, color: '#D97706' },
+  hallBox: { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE', borderWidth: 1, borderRadius: 8, padding: 8 },
+  hallBoxDone: { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
+  hallLabel: { fontSize: 10, fontWeight: FONT_WEIGHTS.bold, color: '#475569', letterSpacing: 0.5 },
+  hallText: { fontSize: FONT_SIZES.body, fontWeight: FONT_WEIGHTS.bold, color: '#0F172A', marginTop: 2 },
   stepPending: { fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.medium, color: '#94A3B8' },
   btnPrimary: { flex: 1, minHeight: 48, backgroundColor: '#1E3A8A', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   btnPrimaryText: { color: '#FFF', fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.extraBold, textAlign: 'center' },

@@ -9,6 +9,7 @@
 // Seats are reserved by the server in one locked step, so two units never take the same last seats.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Alert, ActivityIndicator, Modal, TextInput, ScrollView } from 'react-native';
+import KeyboardSafe from './KeyboardSafe';
 import {
   getMissionStatus, getCenterAvailability, confirmResidentLocated, undoLastRescueStep, assignEvacuationCenter,
   releaseEvacuationReservation, confirmEvacuationArrival, startEvacuation, onLiveSignal,
@@ -316,7 +317,7 @@ export default function RescueCard({ res, unitPos, compact, onCompact, onTarget,
 
       {/* Resolved here: why */}
       <Modal visible={endModal} transparent animationType="slide" onRequestClose={() => setEndModal(false)}>
-        <View style={styles.backdrop}>
+        <KeyboardSafe style={styles.backdrop}>
           <View style={styles.dialog}>
             <Text style={styles.dialogTitle}>Resolved here</Text>
             <Text style={styles.dialogSub}>What happened? This is saved on the rescue record.</Text>
@@ -338,7 +339,7 @@ export default function RescueCard({ res, unitPos, compact, onCompact, onTarget,
               <Text style={styles.link}>Cancel</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
 
       {/* Arrived at center: who came */}

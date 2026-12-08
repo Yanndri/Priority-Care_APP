@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, Alert, ActivityIndicator } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import OfflineMap from '../../components/offlineMap';
 import { isInCordova, OUTSIDE_CORDOVA_MESSAGE } from '../../lib/cordovaArea';
@@ -382,7 +383,7 @@ export default function ResidentEvacMapScreen() {
 
       {/* Hazard Pinning Modal */}
       <Modal visible={Boolean(pendingCoords)} transparent animationType="slide">
-        <View style={styles.modalBg}>
+        <KeyboardSafe style={styles.modalBg}>
           <View style={styles.dialog}>
             <Text style={styles.dialogTitle}>REPORT A HAZARD</Text>
             <View style={{ gap: 6, marginVertical: 8 }}>
@@ -406,7 +407,7 @@ export default function ResidentEvacMapScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
 
       <BottomNav />

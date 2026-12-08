@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, Modal, Alert, ScrollView, ActivityIndicator } from 'react-native';
+import KeyboardSafe from '../../components/KeyboardSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import BottomNav from '../../components/BottomNav';
 import { FONT_SIZES, FONT_WEIGHTS } from '../../constants/typography';
@@ -167,7 +168,7 @@ export default function RescuerSheltersScreen() {
 
       {/* Walk-in check-in form */}
       <Modal visible={intakeModalVisible} transparent animationType="slide" onRequestClose={() => setIntakeModalVisible(false)}>
-        <View style={styles.modalBg}>
+        <KeyboardSafe style={styles.modalBg}>
           {/* Title and buttons stay put; only the fields scroll, so Cancel / Check in are never cut off. */}
           <View style={styles.dialog}>
             <View style={styles.dialogHead}>
@@ -247,7 +248,7 @@ export default function RescuerSheltersScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardSafe>
       </Modal>
 
       <BottomNav />

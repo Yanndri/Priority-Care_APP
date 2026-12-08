@@ -2,7 +2,7 @@
 // Prototype: no SMS provider is connected, so the code arrives as a pretend text, shown as a
 // phone notification and in a message bubble on this screen. The steps match a real SMS flow.
 import React, { useEffect, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView, KeyboardAvoidingView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requestPinResetCode, resetPinWithCode } from '../../services/api';
@@ -71,7 +71,7 @@ export default function ForgotPinScreen() {
   const input = (props) => <TextInput style={styles.input} placeholderTextColor="#94A3B8" {...props} />;
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <ScrollView contentContainerStyle={[styles.container, { paddingTop: insets.top + 24 }]} keyboardShouldPersistTaps="handled">
         <TouchableOpacity onPress={() => router.back()} style={styles.back}>
           <Text style={styles.backText}>← Back to sign in</Text>
