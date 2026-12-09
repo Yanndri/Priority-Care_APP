@@ -3,14 +3,21 @@
 // to it. A rescuer phone that the hall allowed (Profile > Connect to hall) sees that list here:
 // who sent it, their household and needs, how far and which way from this phone, and pins on
 // the map saved on this phone (Profile > Offline map). Refreshes every 10 seconds.
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Linking, ActivityIndicator } from 'react-native';
+// Steps 4 to 6: a team claims an SOS here (first claim wins), then taps I'm with them, Rescued here
+// or Brought to center. Those three are saved on the phone if the hall can't be reached and sent
+// later. While the team has an SOS, the phone tells the hall where it is every 30 seconds.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, Linking, ActivityIndicator, Alert, Modal, TextInput, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import BottomNav from '../../components/BottomNav';
 import OfflineMap from '../../components/offlineMap';
 import { useSession } from '../../components/SessionProvider';
-import { rescuerHubFetch, getRescuerHubStatus } from '../../lib/localHub';
+import KeyboardSafe from '../../components/KeyboardSafe';
+import {
+  rescuerHubFetch, getRescuerHubStatus, claimHallSos, giveBackHallSos, sendFieldUpdate, flushFieldUpdates,
+  savedFieldUpdates, sendTeamPosition,
+} from '../../lib/localHub';
 import { watchCoords, distanceMeters, formatDistance } from '../../lib/location';
 import { getOfflineMapInfo } from '../../services/tileDownloader';
 
@@ -33,6 +40,8 @@ function direction(a, b) {
   const deg = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
   return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(deg / 45) % 8];
 }
+const TEAM_NOW = { on_the_way: 'on the way', on_scene: 'with the resident', rescued: 'rescued them', brought: 'brought them to a center' };
+const GIVE_BACK_REASONS = ['Road blocked', 'Need a bigger boat', 'Too far for us', 'Another team is closer'];
 const needy = (p) => p.is_pregnant || (p.mobility && !/^(independent|normal|none|ambulatory)$/i.test(p.mobility)) || p.needs;
 const needText = (p) => [p.is_pregnant ? 'pregnant' : '', p.mobility && !/^(independent|normal|none|ambulatory)$/i.test(p.mobility) ? String(p.mobility).replace(/_/g, ' ') : '', p.needs || '']
   .filter(Boolean).join(', ');
@@ -48,6 +57,15 @@ export default function HallSosScreen() {
   const [gps, setGps] = useState(null);
   const [savedMap, setSavedMap] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [saved, setSaved] = useState([]);          // field updates saved on this phone, not sent yet
+  const [notice, setNotice] = useState('');
+  const [busyId, setBusyId] = useState(null);
+  const [backFor, setBackFor] = useState(null);    // the SOS being given back
+  const [otherReason, setOtherReason] = useState('');
+  const [bringFor, setBringFor] = useState(null);  // the SOS being brought to a center
+  const [bringCount, setBringCount] = useState('');
+  const gpsRef = useRef(null);
+  gpsRef.current = gps;
 
   useEffect(() => watchCoords(setGps), []);
   useEffect(() => { getOfflineMapInfo().then((info) => setSavedMap(Boolean(info))).catch(() => {}); }, []);
@@ -58,11 +76,18 @@ export default function HallSosScreen() {
       const status = await getRescuerHubStatus(profile);
       setHub(status);
       if (status.status !== 'allowed') { setData(null); setError(''); return; }
-      setData(await rescuerHubFetch(profile, '/api/rescuer/sos'));
+      // Updates saved while away from the hall WiFi go first, so the list below already has them.
+      const flushed = await flushFieldUpdates(profile);
+      if (flushed.sent) setNotice(`✅ ${flushed.sent} saved update${flushed.sent === 1 ? '' : 's'} reached the hall.`);
+      if (flushed.refused.length) setNotice(`⚠️ The hall did not use a saved update: ${flushed.refused[0].error}`);
+      const next = await rescuerHubFetch(profile, '/api/rescuer/sos');
+      setData(next);
       setError('');
+      if (next?.me?.claims > 0) sendTeamPosition(profile, gpsRef.current);
     } catch (e) {
       setError(e.message);
     } finally {
+      setSaved(await savedFieldUpdates(profile).catch(() => []));
       setLoading(false);
     }
   }, [profile]);
@@ -73,6 +98,46 @@ export default function HallSosScreen() {
     return () => clearInterval(timer);
   }, [load]);
 
+  // ---------- Team actions ----------
+  const run = async (sosId, work) => {
+    setBusyId(sosId);
+    try { await work(); } catch (e) { Alert.alert('Not done', e.message); } finally { setBusyId(null); load(); }
+  };
+  const claim = (s) => run(s.id, async () => {
+    await claimHallSos(profile, s.id);
+    setNotice(`🚑 Your team has ${s.name}'s SOS. The hall and the resident now see you are on the way.`);
+  });
+  const update = (s, kind, extra = {}) => run(s.id, async () => {
+    const out = await sendFieldUpdate(profile, { sosId: s.id, kind, ...extra });
+    const what = kind === 'on_scene' ? "I'm with them" : kind === 'rescued' ? 'Rescued here' : `Brought to ${extra.center_name}`;
+    setNotice(out.sent
+      ? `✅ "${what}" reached the hall.${kind === 'on_scene' ? '' : ' The SOS is marked Rescued and leaves this list.'}`
+      : `⏳ "${what}" is saved on this phone. It goes to the hall by itself when you are back on the hall WiFi.`);
+  });
+  const rescuedHere = (s) => Alert.alert('Rescued here?', `${s.name} is safe and stays where they are. The hall and the resident see Rescued.`, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Yes, rescued', onPress: () => update(s, 'rescued') },
+  ]);
+  const giveBack = (reason) => {
+    const s = backFor; const why = String(reason || '').trim();
+    if (!why) return Alert.alert('Add a reason', 'Pick or type why your team is giving it back.');
+    setBackFor(null); setOtherReason('');
+    run(s.id, async () => {
+      await giveBackHallSos(profile, s.id, why);
+      setNotice(`↩️ You gave back ${s.name}'s SOS. It is back on every team's list, and the hall sees why.`);
+    });
+  };
+  const openBring = (s) => {
+    setBringFor(s);
+    setBringCount(String(s.headcount || ((s.who?.household?.members?.length || 0) + 1)));
+  };
+  const bring = (c) => {
+    const s = bringFor; const n = Math.round(Number(bringCount));
+    if (!(n >= 1 && n <= 50)) return Alert.alert('How many people?', 'Type 1 to 50.');
+    setBringFor(null);
+    update(s, 'brought', { center_id: c.center_id, center_name: c.name, headcount: n });
+  };
+
   const list = data?.sos || [];
   const pins = useMemo(() => list.filter((s) => s.lat != null).map((s) => ({
     id: s.id, name: s.name, lat: s.lat, lng: s.lng, homeLat: s.home_lat, homeLng: s.home_lng,
@@ -82,6 +147,78 @@ export default function HallSosScreen() {
     id: c.center_id, name: c.name, lat: c.lat, lng: c.lng, occupied: 0, capacity: c.capacity || 0,
   })), [data]);
   const selectedPin = pins.find((p) => p.id === selected) || null;
+  const bringCenters = useMemo(() => {
+    const from = bringFor?.lat != null ? { lat: bringFor.lat, lng: bringFor.lng } : gps;
+    return (data?.centers || []).map((c) => ({ ...c, m: distanceMeters(from, { lat: c.lat, lng: c.lng }) }))
+      .sort((a, b) => (a.m ?? 1e9) - (b.m ?? 1e9));
+  }, [bringFor, data, gps]);
+  const savedFor = (id) => saved.filter((u) => u.report_id === id);
+
+  // The team part of each card: Claim, or this team's next step, or which team has it.
+  const teamBox = (s) => {
+    const t = s.team;
+    const mine = s.mine || savedFor(s.id).length > 0;
+    const busy = busyId === s.id;
+    const pending = savedFor(s.id);
+    const status = pending.length ? pending[pending.length - 1].kind : t?.status;
+    const Big = ({ label, color, onPress }) => (
+      <TouchableOpacity style={[styles.big, { backgroundColor: color }]} onPress={onPress} disabled={busy} activeOpacity={0.85}>
+        {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.bigText}>{label}</Text>}
+      </TouchableOpacity>
+    );
+    if (!mine && t?.unit_id != null) {
+      return <Text style={styles.otherTeam}>🚒 {t.team || 'Another team'} has this SOS ({TEAM_NOW[t.status] || t.status}).</Text>;
+    }
+    if (!mine) {
+      return (
+        <View style={styles.teamBox}>
+          {t?.gave_back ? (
+            <Text style={styles.warn}>↩️ {t.gave_back.team || 'A team'} gave this back: “{t.gave_back.reason}”</Text>
+          ) : null}
+          {data?.me?.unit_id == null ? (
+            <Text style={styles.small}>You are not in a rescue team, so you can't claim. Ask the MDRRMO to add you to a team.</Text>
+          ) : (
+            <>
+              <Big label="🚑 CLAIM & GO" color="#1E3A8A" onPress={() => claim(s)} />
+              <Text style={styles.small}>Your team takes this SOS. The hall and the resident see you are on the way, and other teams can't take it.</Text>
+            </>
+          )}
+        </View>
+      );
+    }
+    return (
+      <View style={styles.teamBox}>
+        <Text style={styles.mineText}>🚑 YOUR TEAM HAS THIS SOS • {String(TEAM_NOW[status] || status).toUpperCase()}</Text>
+        {status === 'on_the_way' && (
+          <>
+            <Big label="📍 I'M WITH THEM" color="#7C3AED" onPress={() => update(s, 'on_scene')} />
+            <Text style={styles.small}>Tap when you reach them. The hall and the resident see it.</Text>
+          </>
+        )}
+        {status === 'on_scene' && (
+          <>
+            <View style={styles.twoRow}>
+              <TouchableOpacity style={[styles.half, { backgroundColor: '#1D4ED8' }]} onPress={() => openBring(s)} disabled={busy}>
+                {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.bigText}>🏫 Brought to center</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.half, { backgroundColor: '#15803D' }]} onPress={() => rescuedHere(s)} disabled={busy}>
+                <Text style={styles.bigText}>✅ Rescued here</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.small}>Brought to center also checks them in at that center. Both mark the SOS Rescued.</Text>
+          </>
+        )}
+        {pending.length > 0 && (
+          <Text style={styles.savedLine}>⏳ Saved on this phone. It goes to the hall by itself when you are back on the hall WiFi.</Text>
+        )}
+        {(status === 'on_the_way' || status === 'on_scene') && !pending.length && (
+          <TouchableOpacity style={[styles.smallBtn, styles.smallBtnDanger]} onPress={() => setBackFor(s)} disabled={busy}>
+            <Text style={[styles.smallBtnText, { color: '#B91C1C' }]}>↩️ Give back to the hall</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
 
   const notAllowed = hub.status !== 'allowed' && hub.status !== 'checking';
   return (
@@ -110,6 +247,10 @@ export default function HallSosScreen() {
       ) : (
         <>
           {error ? <Text style={styles.error}>⚠️ {error}</Text> : null}
+          {notice ? <Text style={styles.notice} onPress={() => setNotice('')}>{notice}</Text> : null}
+          {saved.length > 0 && error ? (
+            <Text style={styles.savedBar}>⏳ {saved.length} update{saved.length === 1 ? ' is' : 's are'} saved on this phone. They go to the hall by themselves when you are back on the hall WiFi.</Text>
+          ) : null}
           {data?.copy_stale ? (
             <Text style={styles.error}>⚠️ The hall's copy of residents is more than a day old. Names, addresses and households may be out of date.</Text>
           ) : null}
@@ -143,7 +284,7 @@ export default function HallSosScreen() {
               const members = who.household?.members || [];
               const isSel = selected === s.id;
               return (
-                <TouchableOpacity activeOpacity={0.85} onPress={() => setSelected(isSel ? null : s.id)} style={[styles.card, isSel && styles.cardSel]}>
+                <TouchableOpacity activeOpacity={0.85} onPress={() => setSelected(isSel ? null : s.id)} style={[styles.card, s.mine && styles.cardMine, isSel && styles.cardSel]}>
                   <View style={styles.rowTop}>
                     <Text style={styles.name}>{s.name}</Text>
                     <Text style={styles.time}>{clock(s.received_ms)} • {ago(s.received_ms)}</Text>
@@ -180,6 +321,7 @@ export default function HallSosScreen() {
                   )}
                   {s.hall?.text ? <Text style={styles.hall}>Hall: {s.hall.text} at {clock(s.hall.at_ms)}</Text> : null}
                   {who.center ? <Text style={styles.small}>Nearest center: {who.center.name} ({who.center.km} km)</Text> : null}
+                  {teamBox(s)}
                   <View style={styles.actions}>
                     <TouchableOpacity style={styles.callBtn} onPress={() => Linking.openURL(`tel:${s.contact}`)}>
                       <Text style={styles.callText}>📞 Call {s.contact}</Text>
@@ -196,6 +338,60 @@ export default function HallSosScreen() {
           />
         </>
       )}
+
+      {/* Give back: why */}
+      <Modal visible={!!backFor} transparent animationType="slide" onRequestClose={() => setBackFor(null)}>
+        <KeyboardSafe style={styles.backdrop}>
+          <View style={styles.dialog}>
+            <Text style={styles.dialogTitle}>Give back {backFor?.name}'s SOS?</Text>
+            <Text style={styles.dialogSub}>It goes back on every team's list, and the hall sees your reason so they can send another team.</Text>
+            {GIVE_BACK_REASONS.map((r) => (
+              <TouchableOpacity key={r} style={styles.option} onPress={() => giveBack(r)}>
+                <Text style={styles.optionText}>{r}</Text>
+              </TouchableOpacity>
+            ))}
+            <TextInput
+              style={styles.input} value={otherReason} onChangeText={setOtherReason}
+              placeholder="Other (type why)" placeholderTextColor="#94A3B8" maxLength={200}
+            />
+            {otherReason.trim() ? (
+              <TouchableOpacity style={[styles.option, { backgroundColor: '#B91C1C' }]} onPress={() => giveBack(otherReason)}>
+                <Text style={[styles.optionText, { color: '#FFF' }]}>Give back: "{otherReason.trim()}"</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity onPress={() => { setBackFor(null); setOtherReason(''); }} style={{ alignItems: 'center', paddingTop: 6 }}>
+              <Text style={styles.link}>Cancel, keep it</Text>
+            </TouchableOpacity>
+          </View>
+        </KeyboardSafe>
+      </Modal>
+
+      {/* Brought to center: where, and how many */}
+      <Modal visible={!!bringFor} transparent animationType="slide" onRequestClose={() => setBringFor(null)}>
+        <KeyboardSafe style={styles.backdrop}>
+          <View style={[styles.dialog, { maxHeight: '85%' }]}>
+            <Text style={styles.dialogTitle}>Which center?</Text>
+            <Text style={styles.dialogSub}>They are checked in there, and the SOS is marked Rescued. Nearest first.</Text>
+            <View style={styles.countRow}>
+              <Text style={styles.optionText}>How many people</Text>
+              <TextInput style={[styles.input, { width: 80, textAlign: 'center' }]} value={bringCount} onChangeText={setBringCount}
+                keyboardType="number-pad" maxLength={2} />
+            </View>
+            <ScrollView style={{ flexGrow: 0 }}>
+              {bringCenters.map((c) => (
+                <TouchableOpacity key={c.center_id} style={[styles.option, { marginBottom: 6 }]} onPress={() => bring(c)}>
+                  <Text style={styles.optionText}>🏫 {c.name}</Text>
+                  <Text style={styles.small}>{c.m != null ? `${formatDistance(c.m)} away` : ''}{c.capacity ? `${c.m != null ? ' • ' : ''}holds ${c.capacity}` : ''}</Text>
+                </TouchableOpacity>
+              ))}
+              {!bringCenters.length && <Text style={styles.small}>The hall has no evacuation centers saved. Ask the hall to press Download now while online.</Text>}
+            </ScrollView>
+            <TouchableOpacity onPress={() => setBringFor(null)} style={{ alignItems: 'center', paddingTop: 8 }}>
+              <Text style={styles.link}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </KeyboardSafe>
+      </Modal>
       <BottomNav />
     </View>
   );
@@ -235,4 +431,28 @@ const styles = StyleSheet.create({
   callText: { color: '#FFF', fontSize: 12, fontWeight: '900' },
   ghostBtn: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
   ghostText: { color: '#1E293B', fontSize: 12, fontWeight: '800' },
+  // Team actions (same look as the rescue card on the home screen)
+  cardMine: { borderLeftColor: '#1D4ED8' },
+  notice: { margin: 12, marginBottom: 0, padding: 10, borderRadius: 8, backgroundColor: '#EFF6FF', color: '#1E3A8A', fontWeight: '700', fontSize: 12 },
+  savedBar: { margin: 12, marginBottom: 0, padding: 10, borderRadius: 8, backgroundColor: '#FFFBEB', color: '#92400E', fontWeight: '700', fontSize: 12 },
+  teamBox: { gap: 6, marginTop: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  otherTeam: { fontSize: 12.5, color: '#475569', fontWeight: '800', marginTop: 4 },
+  mineText: { fontSize: 10.5, fontWeight: '900', color: '#1D4ED8', letterSpacing: 0.4 },
+  savedLine: { fontSize: 12, color: '#92400E', fontWeight: '800', backgroundColor: '#FFFBEB', padding: 6, borderRadius: 6 },
+  big: { borderRadius: 8, paddingVertical: 13, alignItems: 'center' },
+  bigText: { color: '#FFFFFF', fontWeight: '900', fontSize: 13, textAlign: 'center' },
+  twoRow: { flexDirection: 'row', gap: 8 },
+  half: { flex: 1, borderRadius: 8, paddingVertical: 13, paddingHorizontal: 6, alignItems: 'center' },
+  smallBtn: { minHeight: 44, paddingHorizontal: 14, borderRadius: 8, borderWidth: 1.5, borderColor: '#BFDBFE', backgroundColor: '#EFF6FF', justifyContent: 'center', alignSelf: 'flex-start' },
+  smallBtnDanger: { borderColor: '#FCA5A5', backgroundColor: '#FFF' },
+  smallBtnText: { fontSize: 14, fontWeight: '800', color: '#1D4ED8' },
+  link: { fontSize: 12, fontWeight: '800', color: '#1D4ED8' },
+  backdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'flex-end' },
+  dialog: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, gap: 8 },
+  dialogTitle: { fontSize: 17, fontWeight: '900', color: '#0F172A' },
+  dialogSub: { fontSize: 12, color: '#475569' },
+  option: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, paddingVertical: 12, paddingHorizontal: 12 },
+  optionText: { fontSize: 14, fontWeight: '800', color: '#0F172A' },
+  input: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#0F172A' },
+  countRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
 });

@@ -142,7 +142,7 @@ export default function ResidentDashboard() {
   }, [load]);
 
   // SOS sent through the barangay WiFi hub: ask the hub every 10 s what the hall answered
-  // (🚑 Help is on the way / ✅ Rescued) and whether it reached the website yet.
+  // (🚑 Help is on the way / ✅ Rescued), which rescue team took it, and whether it reached the website yet.
   const hubSosId = sos?.via_hub && sos?.status === 'active' ? sos.hub_sos_id : null;
   useEffect(() => {
     if (!hubSosId) return undefined;
@@ -150,7 +150,7 @@ export default function ResidentDashboard() {
     const ask = () => getHubSosStatus(hubSosId).then((data) => {
       if (stop) return;
       setSos((cur) => (cur && cur.hub_sos_id === hubSosId
-        ? { ...cur, hall: data.hall || null, hub_status: data.status } : cur));
+        ? { ...cur, hall: data.hall || null, hub_status: data.status, hub_team: data.team || null } : cur));
     }).catch(() => {});
     ask();
     const timer = setInterval(ask, 10000);
@@ -418,15 +418,28 @@ ${hubError.message}`);
                   const hall = sos.hall?.text
                     ? `${sos.hall.text}${sos.hall.at_ms ? ` at ${clock(new Date(sos.hall.at_ms).toISOString())}` : ''}`
                     : hallLineFromNote(sos.note);
-                  return hall ? (
-                    <View style={[styles.hallBox, /Rescued/.test(hall) && styles.hallBoxDone]}>
+                  // Which rescue team took it through the hall WiFi, and how far they are.
+                  const t = sos.hub_team;
+                  const name = t?.team || 'A rescue team';
+                  const team = !t ? null
+                    : t.status === 'on_the_way' ? `🚑 ${name} is on the way`
+                    : t.status === 'on_scene' ? `📍 ${name} is with you`
+                    : t.status === 'rescued' ? `✅ ${name} marked you rescued`
+                    : t.status === 'brought' ? `🏫 ${name} brought you to ${t.center || 'an evacuation center'}`
+                    : t.gave_back ? '↩️ The rescue team could not come. The hall is finding another team. Stay where you are if it is safe.'
+                    : null;
+                  return hall || team ? (
+                    <View style={[styles.hallBox, /Rescued|rescued|brought/.test(`${hall} ${team}`) && styles.hallBoxDone]}>
                       <Text style={styles.hallLabel}>BARANGAY HALL SAYS</Text>
-                      <Text style={styles.hallText}>{hall}</Text>
+                      {hall ? <Text style={styles.hallText}>{hall}</Text> : null}
+                      {team ? <Text style={styles.hallTeam}>{team}{t?.since_ms ? ` (since ${clock(new Date(t.since_ms).toISOString())})` : ''}</Text> : null}
                     </View>
                   ) : null;
                 })()}
-                <Text style={sos.ticket ? styles.stepDone : styles.stepActive}>
-                  {sos.ticket ? `✓ 2. ${sos.ticket.unit_name || 'Rescue team'} assigned (${sos.ticket.status.replace('_', ' ')})` : '● 2. Waiting for a rescue team to be assigned'}
+                <Text style={sos.ticket || sos.hub_team?.team ? styles.stepDone : styles.stepActive}>
+                  {sos.ticket ? `✓ 2. ${sos.ticket.unit_name || 'Rescue team'} assigned (${sos.ticket.status.replace('_', ' ')})`
+                    : sos.hub_team?.team ? `✓ 2. ${sos.hub_team.team} took your SOS at the barangay hall`
+                    : '● 2. Waiting for a rescue team to be assigned'}
                 </Text>
                 <Text style={sos.app_status === 'EVACUATED' ? styles.stepDone : styles.stepPending}>
                   {sos.app_status === 'EVACUATED' ? `✓ 3. Admitted to ${sos.shelter}` : '○ 3. Admitted to an evacuation center'}
@@ -692,6 +705,7 @@ const styles = StyleSheet.create({
   hallBoxDone: { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
   hallLabel: { fontSize: 10, fontWeight: FONT_WEIGHTS.bold, color: '#475569', letterSpacing: 0.5 },
   hallText: { fontSize: FONT_SIZES.body, fontWeight: FONT_WEIGHTS.bold, color: '#0F172A', marginTop: 2 },
+  hallTeam: { fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.bold, color: '#1E3A8A', marginTop: 4 },
   stepPending: { fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.medium, color: '#94A3B8' },
   btnPrimary: { flex: 1, minHeight: 48, backgroundColor: '#1E3A8A', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   btnPrimaryText: { color: '#FFF', fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.extraBold, textAlign: 'center' },

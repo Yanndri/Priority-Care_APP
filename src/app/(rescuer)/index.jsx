@@ -7,7 +7,8 @@ import BottomNav from '../../components/BottomNav';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
 import { sortResidentsByVPI, getVPITheme } from '../../utils/vpi';
 import { useSession } from '../../components/SessionProvider';
-import { rescuerHubFetch, getRescuerHubStatus } from '../../lib/localHub';
+import { rescuerHubFetch, getRescuerHubStatus, flushFieldUpdates, sendTeamPosition, teamPositionDue } from '../../lib/localHub';
+import { getCurrentCoords } from '../../lib/location';
 
 // How many SOS the barangay hall's WiFi hub is holding, for the red badge on "Hall SOS".
 // Only asks when the hall allowed this phone; null when there is nothing to show.
@@ -20,8 +21,11 @@ function useHallSosCount(profile) {
       try {
         const status = await getRescuerHubStatus(profile);
         if (status.status !== 'allowed') { if (!stop) setCount(null); return; }
+        await flushFieldUpdates(profile); // updates saved on this phone while away from the hall WiFi
         const data = await rescuerHubFetch(profile, '/api/rescuer/sos');
         if (!stop) setCount((data?.sos || []).length);
+        // While the team has a Hall SOS, the hall map shows where this phone is (every 30 s at most).
+        if (data?.me?.claims > 0 && teamPositionDue()) sendTeamPosition(profile, await getCurrentCoords({ precise: true }));
       } catch {
         if (!stop) setCount(null); // not on the hall WiFi right now
       }

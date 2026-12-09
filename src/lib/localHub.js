@@ -180,3 +180,78 @@ export async function sendCancelToHub({ profile, reason, alertId, sosId }) {
 // True when the error means the phone could not reach Supabase at all.
 export const isNoConnection = (e) =>
   /no connection|network|fetch failed|failed to fetch|timed out|did not answer/i.test(e?.message || '');
+
+// ---------- Rescue teams through the hall WiFi (rescuers offline, steps 4 to 6) ----------
+// Claim and Give back need the hall laptop right now (first claim wins, so the phone must ask).
+// On scene / Rescued / Brought to center are saved on this phone when the hall can't be reached,
+// and sent by themselves the next time the phone reaches the hall. Each has its own id, so
+// sending one twice never counts twice.
+const TEAM_QUEUE_KEY = 'pc.localHub.teamQueue.v1';
+const hubUnreachable = (e) => /could not reach|did not answer|network request failed/i.test(e?.message || '');
+const postAsRescuer = (profile, path, body) => rescuerHubFetch(profile, path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+
+export async function claimHallSos(profile, sosId) {
+  return (await postAsRescuer(profile, '/api/rescuer/claim', { report_id: sosId, id: reportId() })).team;
+}
+export async function giveBackHallSos(profile, sosId, reason) {
+  return (await postAsRescuer(profile, '/api/rescuer/giveback', { report_id: sosId, reason, id: reportId() })).team;
+}
+
+async function readTeamQueue() {
+  try { return JSON.parse((await AsyncStorage.getItem(TEAM_QUEUE_KEY)) || '[]'); } catch { return []; }
+}
+const writeTeamQueue = (q) => AsyncStorage.setItem(TEAM_QUEUE_KEY, JSON.stringify(q)).catch(() => {});
+
+// Updates still saved on this phone for this rescuer: [{ id, report_id, kind, center_name, created_ms }].
+export async function savedFieldUpdates(profile) {
+  return (await readTeamQueue()).filter((u) => u.uid === profile?.uid);
+}
+
+// kind: 'on_scene' | 'rescued' | 'brought' (brought needs center_id, center_name and headcount).
+// Returns { sent: true, team } or { sent: false } when it was saved on the phone for later.
+export async function sendFieldUpdate(profile, { sosId, kind, center_id, center_name, headcount }) {
+  const item = { id: reportId(), uid: profile?.uid, report_id: sosId, kind, center_id, center_name, headcount, created_ms: Date.now() };
+  try {
+    const out = await postAsRescuer(profile, '/api/rescuer/update', item);
+    return { sent: true, team: out.team };
+  } catch (e) {
+    if (!hubUnreachable(e)) throw e;
+    await writeTeamQueue([...(await readTeamQueue()), item]);
+    return { sent: false };
+  }
+}
+
+// Sends what was saved on the phone. Returns { sent, refused: [{ kind, error }], left }.
+let flushing = false;
+export async function flushFieldUpdates(profile) {
+  if (flushing || !profile?.uid) return { sent: 0, refused: [], left: 0 };
+  flushing = true;
+  const refused = []; let sent = 0;
+  try {
+    for (const item of (await readTeamQueue()).filter((u) => u.uid === profile.uid)) {
+      try {
+        await postAsRescuer(profile, '/api/rescuer/update', item);
+        sent++;
+      } catch (e) {
+        if (hubUnreachable(e) || /not connected to the hall/i.test(e.message)) break; // try again later
+        refused.push({ kind: item.kind, error: e.message }); // e.g. the hall gave it to another team
+      }
+      await writeTeamQueue((await readTeamQueue()).filter((u) => u.id !== item.id));
+    }
+  } finally {
+    flushing = false;
+  }
+  return { sent, refused, left: (await savedFieldUpdates(profile)).length };
+}
+
+// Where the team is, for the hall map. At most every 30 seconds, and the hall only keeps it while
+// the team has an SOS. Quietly does nothing off the hall WiFi.
+let lastPositionMs = 0;
+export const teamPositionDue = () => Date.now() - lastPositionMs >= 30000;
+export async function sendTeamPosition(profile, coords) {
+  if (!coords || coords.lat == null || Date.now() - lastPositionMs < 30000) return;
+  lastPositionMs = Date.now();
+  try { await postAsRescuer(profile, '/api/rescuer/position', { lat: coords.lat, lng: coords.lng, accuracy: coords.accuracy ?? null }); } catch { /* off the hall WiFi */ }
+}
