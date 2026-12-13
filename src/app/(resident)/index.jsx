@@ -18,6 +18,7 @@ import { useMyRescue, RescueStatusCard } from '../../components/RescueWatcher';
 import { getCurrentCoords, distanceMeters, formatDistance, shelterLoad } from '../../lib/location';
 import { isInCordova } from '../../lib/cordovaArea';
 import { sendSosToHub, sendCancelToHub, isNoConnection, getHubSosStatus, hallLineFromNote, noteWithoutHub } from '../../lib/localHub';
+import { sendSosOverBle, cancelOwnBleSos, subscribeBle } from '../../lib/bleRelay';
 
 const clock = (iso) => {
   if (!iso) return '';
@@ -157,6 +158,18 @@ export default function ResidentDashboard() {
     return () => { stop = true; clearInterval(timer); };
   }, [hubSosId]);
 
+  // SOS sent over Bluetooth: how many nearby phones heard it, and whether one delivered it.
+  const bleId = sos?.via_ble && sos?.status === 'active' ? sos.ble_id : null;
+  useEffect(() => {
+    if (!bleId) return undefined;
+    return subscribeBle((s) => {
+      if (!s.own || s.own.id !== bleId) return;
+      setSos((cur) => (cur && cur.ble_id === bleId
+        && (cur.ble_heard !== s.own.heard || cur.ble_delivered !== s.own.delivered)
+        ? { ...cur, ble_heard: s.own.heard, ble_delivered: s.own.delivered } : cur));
+    });
+  }, [bleId]);
+
   const onRefresh = async () => {
     setRefreshing(true);
     await load();
@@ -190,8 +203,23 @@ export default function ResidentDashboard() {
         try {
           hubReply = await sendSosToHub({ profile, type: selectedEmergency.id, coords, note, headcount: sosTotal, withMembers: sosWith });
         } catch (hubError) {
-          throw new Error(`No internet, and the barangay WiFi hub was not reached either.
-${hubError.message}`);
+          // Last way out: nearby PriorityCare phones over Bluetooth pass it on to the hall.
+          let ble;
+          try {
+            ble = await sendSosOverBle({ profile, type: selectedEmergency.id, coords, headcount: sosTotal });
+          } catch (bleError) {
+            throw new Error(`No internet, and the barangay WiFi hub was not reached either.
+${hubError.message}
+
+Bluetooth: ${bleError.message}`);
+          }
+          setSos({ status: 'active', via_hub: true, via_ble: true, ble_id: ble.id, hub_sos_id: ble.hubSosId, ble_heard: 0, ble_delivered: null,
+                   alert_type: selectedEmergency.id, created_at: new Date().toISOString(), headcount: sosTotal, alert_level: '–', note });
+          setSosNote('');
+          setSosChips([]);
+          Alert.alert('SOS sent over Bluetooth 📡',
+            'There is no internet and no hall WiFi, so your phone is calling nearby PriorityCare phones over Bluetooth. They pass it on to the barangay hall. Keep PriorityCare open and Bluetooth on. Your note stays on this phone; only your location and the type of help are sent.');
+          return;
         }
         // Show it as active (so it can be canceled, and not sent twice) until the app is back online.
         setSos({ status: 'active', via_hub: true, hub_sos_id: hubReply?.id, alert_type: selectedEmergency.id,
@@ -221,6 +249,13 @@ ${hubError.message}`);
     setCancelModalVisible(false);
     setBusy(true);
     try {
+      // Still only on Bluetooth (no phone has delivered it yet): just stop calling for help.
+      if (sos?.via_ble && !sos.ble_delivered) {
+        await cancelOwnBleSos();
+        setSos({ ...sos, status: 'cancelled', app_status: 'CANCELLED', cancel_reason: reason });
+        Alert.alert('SOS canceled ✅', 'Your phone stopped calling for help over Bluetooth. No phone had passed it to the barangay hall yet.');
+        return;
+      }
       try {
         if (sos?.via_hub) throw new Error('No connection to the server.');
         setSos(await Promise.race([
@@ -409,7 +444,11 @@ ${hubError.message}`);
 
               <View style={styles.trackerBox}>
                 <Text style={styles.stepDone}>
-                  {!sos.via_hub ? '✓ 1. SOS sent to the MDRRMO'
+                  {sos.via_ble && !sos.ble_delivered
+                    ? `📡 1. Calling nearby phones over Bluetooth… ${sos.ble_heard ? `Heard by ${sos.ble_heard} nearby phone${sos.ble_heard === 1 ? '' : 's'}.` : 'No phone has heard it yet. Keep PriorityCare open.'}`
+                    : sos.via_ble && sos.ble_delivered === 'internet' && sos.hub_status !== 'synced' ? '✓ 1. Passed on over Bluetooth and reached the MDRRMO'
+                    : sos.via_ble && sos.hub_status !== 'synced' ? '✓ 1. Passed on over Bluetooth and reached the barangay hall'
+                    : !sos.via_hub ? '✓ 1. SOS sent to the MDRRMO'
                     : sos.hub_status === 'synced' ? '✓ 1. SOS sent to the barangay hall, and it has reached the MDRRMO'
                     : '✓ 1. SOS sent to the barangay hall over its WiFi (it reaches the MDRRMO when the internet is back)'}
                 </Text>

@@ -152,7 +152,7 @@ export function hallLineFromNote(note) {
 }
 // The resident's own note, without the lines the hub adds.
 export const noteWithoutHub = (note) =>
-  String(note || '').split('\n').filter((l) => !/^(Hall: |Via WiFi hub)/.test(l)).join('\n').trim();
+  String(note || '').split('\n').filter((l) => !/^(Hall: |Via WiFi hub|Via Bluetooth)/.test(l)).join('\n').trim();
 
 // reason: 'self_evacuated' | 'threat_receded' | 'accidental'. alertId: the SOS as the website knows it;
 // sosId: the report id of an SOS that went through the hub. Throws if the hub can't be reached.

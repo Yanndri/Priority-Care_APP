@@ -6,6 +6,7 @@ import BottomNav from '../../components/BottomNav';
 import ChangePasscode from '../../components/ChangePasscode';
 import KeyboardSafe from '../../components/KeyboardSafe';
 import RescuerHubConnect from '../../components/RescuerHubConnect';
+import BleRelaySetting from '../../components/BleRelaySetting';
 import { useSession } from '../../components/SessionProvider';
 import { signOut } from '../../services/api';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
@@ -107,6 +108,7 @@ export default function RescuerProfileScreen() {
 
         {/* Barangay hall WiFi hub: works with no internet once the hall allows this phone */}
         <RescuerHubConnect profile={profile} />
+        <BleRelaySetting />
 
         <View style={{ marginTop: 'auto' }}><ChangePasscode isResident={false} /></View>
         <TouchableOpacity style={[styles.logoutBtn, { marginTop: 0 }]} onPress={handleSignOut}>

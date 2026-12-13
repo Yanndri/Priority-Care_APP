@@ -1,0 +1,7 @@
+{
+  "name": "ble-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PriorityCare: pass SOS phone to phone over Bluetooth Low Energy (Android only).",
+  "main": "index.js"
+}
