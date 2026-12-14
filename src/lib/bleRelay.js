@@ -118,12 +118,32 @@ function broadcast(key, a, b, ms) { engine.outbound.set(key, { a, b: b || '', un
 // ---------- permissions and the switch ----------
 export const bleSupported = () => Boolean(BleRelay);
 
+const blePermissionList = () => {
+  const P = PermissionsAndroid.PERMISSIONS;
+  return (Platform.Version >= 31
+    ? [P.BLUETOOTH_SCAN, P.BLUETOOTH_ADVERTISE, P.BLUETOOTH_CONNECT, P.ACCESS_FINE_LOCATION]
+    : [P.ACCESS_FINE_LOCATION]).filter(Boolean);
+};
+
+// Only checks, never shows a permission box. Used when the app opens: asking then would pop up at
+// the same moment as other permission boxes (location), and on some phones (seen on a Huawei
+// tablet) one of the two requests then never answers, which left the SOS button stuck.
+export async function hasBlePermissions() {
+  if (!BleRelay) return false;
+  try {
+    const all = await Promise.all(blePermissionList().map((p) => PermissionsAndroid.check(p)));
+    return all.every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
+// Shows the permission box. Only after the person did something: pressed SOS, turned the switch
+// on, or tapped "Allow Bluetooth" in Profile.
 export async function ensureBlePermissions() {
   if (!BleRelay) return false;
-  const P = PermissionsAndroid.PERMISSIONS;
-  const wanted = Platform.Version >= 31
-    ? [P.BLUETOOTH_SCAN, P.BLUETOOTH_ADVERTISE, P.BLUETOOTH_CONNECT, P.ACCESS_FINE_LOCATION]
-    : [P.ACCESS_FINE_LOCATION];
+  if (await hasBlePermissions()) return true;
+  const wanted = blePermissionList();
   try {
     const got = await PermissionsAndroid.requestMultiple(wanted.filter(Boolean));
     return Object.values(got).every((v) => v === PermissionsAndroid.RESULTS.GRANTED);
@@ -138,8 +158,14 @@ export async function getRelayEnabled() {
 export async function setRelayEnabled(on) {
   await AsyncStorage.setItem(RELAY_KEY, on ? 'on' : 'off').catch(() => {});
   engine.relayOn = Boolean(on);
-  if (on && engine.running) await ensureBlePermissions();
+  if (on) await ensureBlePermissions();
   notify();
+}
+
+// Profile's "Allow Bluetooth" button.
+export async function allowBle() {
+  await ensureBlePermissions();
+  await restartBle();
 }
 
 // ---------- hearing ----------
@@ -263,7 +289,7 @@ export async function startBle(profile) {
   if (engine.own && (engine.own.uid !== profile?.uid || Date.now() - engine.own.started_ms > 6 * 3600000)) engine.own = null;
   const ownActive = engine.own && !engine.own.cancelled && !engine.own.delivered;
   if (!engine.relayOn && !ownActive) { notify(); return; } // nothing to do
-  if (!(await ensureBlePermissions())) { engine.error = 'Bluetooth permission was not given.'; notify(); return; }
+  if (!(await hasBlePermissions())) { engine.error = 'NEEDS_PERMISSION'; notify(); return; }
   if (!BleRelay.state()?.enabled) { engine.error = 'Bluetooth is off.'; notify(); return; }
   engine.error = null;
   engine.running = true;

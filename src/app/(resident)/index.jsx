@@ -188,7 +188,12 @@ export default function ResidentDashboard() {
     setBusy(true);
     try {
       const note = [...sosChips, sosNote.trim()].filter(Boolean).join(', ');
-      const coords = await getCurrentCoords({ precise: true });
+      // Never let the GPS step hold up an SOS: some phones and tablets (e.g. Huawei without Google
+      // services) can leave the location request hanging. After 12 s, go on without a fresh fix.
+      const coords = await Promise.race([
+        getCurrentCoords({ precise: true }),
+        new Promise((resolve) => setTimeout(() => resolve(null), 12000)),
+      ]);
       let sent;
       try {
         // A router with WiFi but no mobile data can leave the request hanging, so give up after 12 s.
