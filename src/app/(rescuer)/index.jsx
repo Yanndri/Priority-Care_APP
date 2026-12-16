@@ -1,6 +1,6 @@
 import SosDetails from '../../components/SosDetails';
-import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, Vibration } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import BottomNav from '../../components/BottomNav';
@@ -10,31 +10,42 @@ import { useSession } from '../../components/SessionProvider';
 import { rescuerHubFetch, getRescuerHubStatus, flushFieldUpdates, sendTeamPosition, teamPositionDue } from '../../lib/localHub';
 import { getCurrentCoords } from '../../lib/location';
 
-// How many SOS the barangay hall's WiFi hub is holding, for the red badge on "Hall SOS".
-// Only asks when the hall allowed this phone; null when there is nothing to show.
+// How many SOS the barangay hall's WiFi hub is holding, for the red badge on "Hall SOS", and the
+// SOS the hall gave this phone's team (sent by the hall or claimed), for the blue banner.
+// Only asks when the hall allowed this phone; count is null when there is nothing to show.
+const TEAM_DONE = ['rescued', 'brought'];
 function useHallSosCount(profile) {
   const [count, setCount] = useState(null);
+  const [mine, setMine] = useState([]);
+  const seen = useRef(null); // SOS ids this phone already knew were its team's
   useEffect(() => {
     if (!profile?.uid) return undefined;
     let stop = false;
     const ask = async () => {
       try {
         const status = await getRescuerHubStatus(profile);
-        if (status.status !== 'allowed') { if (!stop) setCount(null); return; }
+        if (status.status !== 'allowed') { if (!stop) { setCount(null); setMine([]); } return; }
         await flushFieldUpdates(profile); // updates saved on this phone while away from the hall WiFi
         const data = await rescuerHubFetch(profile, '/api/rescuer/sos');
-        if (!stop) setCount((data?.sos || []).length);
+        if (stop) return;
+        const list = data?.sos || [];
+        setCount(list.length);
+        const ours = list.filter((s) => s.mine && !TEAM_DONE.includes(s.team?.status));
+        // Buzz when the hall sends this team to an SOS it did not have before (not on the first look).
+        if (seen.current && ours.some((s) => s.team?.by_hall && !seen.current.has(s.id))) Vibration.vibrate([0, 600, 200, 600]);
+        seen.current = new Set(ours.map((s) => s.id));
+        setMine(ours);
         // While the team has a Hall SOS, the hall map shows where this phone is (every 30 s at most).
         if (data?.me?.claims > 0 && teamPositionDue()) sendTeamPosition(profile, await getCurrentCoords({ precise: true }));
       } catch {
-        if (!stop) setCount(null); // not on the hall WiFi right now
+        if (!stop) { setCount(null); setMine([]); } // not on the hall WiFi right now
       }
     };
     ask();
-    const timer = setInterval(ask, 15000);
+    const timer = setInterval(ask, 10000);
     return () => { stop = true; clearInterval(timer); };
   }, [profile?.uid]);
-  return count;
+  return { count, mine };
 }
 
 function getDistanceMeters(lat1, lon1, lat2, lon2) {
@@ -54,7 +65,7 @@ export default function RescuerDispatchScreen() {
   const [filter, setFilter] = useState('ALL');
   const feed = useRescuerFeed();
   const { profile } = useSession();
-  const hallCount = useHallSosCount(profile);
+  const { count: hallCount, mine: hallMine } = useHallSosCount(profile);
   const unitLabel = feed.me?.unitLabel || '—';
 
   // Filter: calls assigned to my unit first, then my barangay, then all of Cordova (mutual aid).
@@ -108,6 +119,19 @@ export default function RescuerDispatchScreen() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* The hall sent this team to an SOS (or the team claimed one): say so on the main screen too. */}
+      {hallMine.length > 0 && (
+        <TouchableOpacity style={styles.hallJob} onPress={() => router.push('/(rescuer)/hall')} activeOpacity={0.85}>
+          <Text style={styles.hallJobTitle}>🚑 YOUR TEAM HAS {hallMine.length === 1 ? 'A HALL SOS' : `${hallMine.length} HALL SOS`}</Text>
+          {hallMine.slice(0, 3).map((s) => (
+            <Text key={s.id} style={styles.hallJobText}>
+              {s.name || 'Resident'} · {s.headcount || 1} {s.headcount === 1 ? 'person' : 'people'}{s.team?.by_hall ? ' · sent by the hall' : ''}
+            </Text>
+          ))}
+          <Text style={styles.hallJobOpen}>Open Hall SOS →</Text>
+        </TouchableOpacity>
+      )}
 
       {/* No internet: the barangay hall's WiFi hub still has the SOS phones sent to it. */}
       {feed.error ? (
@@ -274,6 +298,10 @@ const styles = StyleSheet.create({
   badge: { position: 'absolute', top: -7, right: -7, minWidth: 19, height: 19, borderRadius: 10, paddingHorizontal: 4,
     backgroundColor: '#DC2626', borderWidth: 2, borderColor: '#FFF', alignItems: 'center', justifyContent: 'center' },
   badgeText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
+  hallJob: { backgroundColor: '#1D4ED8', paddingHorizontal: 14, paddingVertical: 10, marginHorizontal: 12, marginBottom: 8, borderRadius: 12 },
+  hallJobTitle: { color: '#FFF', fontSize: 13, fontWeight: '900', letterSpacing: 0.4 },
+  hallJobText: { color: '#DBEAFE', fontSize: 13, fontWeight: '700', marginTop: 3 },
+  hallJobOpen: { color: '#FFF', fontSize: 12, fontWeight: '900', marginTop: 6 },
   hallBanner: { backgroundColor: '#FEF3C7', paddingHorizontal: 14, paddingVertical: 9, borderBottomWidth: 1, borderColor: '#FDE68A' },
   hallBannerText: { color: '#92400E', fontSize: 12, fontWeight: '800' },
   filterRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#FFF' },

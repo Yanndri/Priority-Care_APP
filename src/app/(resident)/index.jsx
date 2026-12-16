@@ -485,8 +485,10 @@ ${hubError.message}`);
                     : sos.hub_team?.team ? `✓ 2. ${sos.hub_team.team} took your SOS at the barangay hall`
                     : '● 2. Waiting for a rescue team to be assigned'}
                 </Text>
-                <Text style={sos.app_status === 'EVACUATED' ? styles.stepDone : styles.stepPending}>
-                  {sos.app_status === 'EVACUATED' ? `✓ 3. Admitted to ${sos.shelter}` : '○ 3. Admitted to an evacuation center'}
+                <Text style={sos.app_status === 'EVACUATED' || sos.hub_team?.status === 'brought' ? styles.stepDone : styles.stepPending}>
+                  {sos.app_status === 'EVACUATED' ? `✓ 3. Admitted to ${sos.shelter}`
+                    : sos.hub_team?.status === 'brought' ? `✓ 3. Brought to ${sos.hub_team.center || 'an evacuation center'} (told by the barangay hall)`
+                    : '○ 3. Admitted to an evacuation center'}
                 </Text>
               </View>
 
