@@ -82,7 +82,7 @@ export default function RescuerDispatchScreen() {
   const areaChips = [
     ['ASSIGNED', `Assigned to me (${assignedCount})`],
     ...(myBarangays.length ? [['BRGY', `Brgy. ${myBarangays.join(', ')} (${myAreaCount})`]] : []),
-    ['ALL', `All Cordova (${feed.incidents.length})`],
+    ['ALL', `All barangays (${feed.incidents.length})`],
   ];
 
   // My unit's tickets first, then the rest of the active SOS calls, each by vulnerability.
@@ -173,8 +173,8 @@ export default function RescuerDispatchScreen() {
         ListEmptyComponent={
           <Text style={{ textAlign: 'center', color: '#64748B', marginTop: 24 }}>
             {feed.error ? `Could not load the queue: ${feed.error}`
-              : area === 'ASSIGNED' && feed.incidents.length > 0 ? 'No calls assigned to your unit right now. Tap your barangay or "All Cordova" to see other SOS calls.'
-              : !showAll && feed.incidents.length > 0 ? `No SOS in your barangay. ${feed.incidents.length} elsewhere in Cordova: tap "All Cordova".`
+              : area === 'ASSIGNED' && feed.incidents.length > 0 ? 'No calls assigned to your unit right now. Tap your barangay or "All barangays" to see other SOS calls.'
+              : !showAll && feed.incidents.length > 0 ? `No SOS in your barangay. ${feed.incidents.length} in other barangays: tap "All barangays".`
               : 'No active SOS calls right now.'}
           </Text>
         }

@@ -11,7 +11,7 @@ export const ID_TYPES = [
   { id: 'brgy', name: 'Barangay Resident Certificate / ID', desc: 'Issued by Barangay Hall with official seal' },
   { id: 'senior', name: 'OSCA Senior Citizen ID', desc: 'Office of Senior Citizens Affairs card' },
   { id: 'pwd', name: 'PWD Identification Card', desc: 'Issued by MSWD' },
-  { id: 'voters', name: 'COMELEC Voter’s Certificate / ID', desc: 'Registered Cordova voter record' },
+  { id: 'voters', name: 'COMELEC Voter’s Certificate / ID', desc: 'Registered voter record' },
   { id: '4ps', name: '4Ps DSWD Pantawid Card', desc: 'Household beneficiary credential' },
 ];
 

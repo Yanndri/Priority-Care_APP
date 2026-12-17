@@ -78,7 +78,7 @@ export default function RescuerSheltersScreen() {
   const handleWalkinAdmission = async () => {
     if (!targetShelter) return Alert.alert('No center open', 'There is no open evacuation center to check them in to.');
     if (!names.length) return Alert.alert('Who came?', 'Type the name of at least one person.');
-    if (walkinBarangayId === null) return Alert.alert('Where are they from?', 'Choose their barangay, or "Outside Cordova / not sure".');
+    if (walkinBarangayId === null) return Alert.alert('Where are they from?', 'Choose their barangay, or "Outside our barangays / not sure".');
     if (tooMany) return Alert.alert('Not enough space', `${targetShelter.name} has ${free} space${free === 1 ? '' : 's'} left. Choose another center.`);
     setSaving(true);
     const failed = [];
@@ -222,7 +222,7 @@ export default function RescuerSheltersScreen() {
 
             <Text style={styles.fieldLabel}>3. Where are they from?</Text>
             <View style={styles.chipWrap}>
-              {[...barangays, { id: OUTSIDE, name: 'Outside Cordova / not sure' }].map((b) => (
+              {[...barangays, { id: OUTSIDE, name: 'Outside our barangays / not sure' }].map((b) => (
                 <TouchableOpacity key={b.id} style={[styles.chip, walkinBarangayId === b.id && styles.chipOn]} onPress={() => setWalkinBarangayId(b.id)}>
                   <Text style={[styles.chipText, walkinBarangayId === b.id && styles.chipTextOn]}>{b.name}</Text>
                 </TouchableOpacity>

@@ -5,15 +5,22 @@
 // no signal, or the router's mobile data is down) the SOS goes to that laptop over the local
 // WiFi instead. The hall sees it at once, and the laptop uploads it when internet comes back.
 //
-// The hub address comes from Profile > Barangay WiFi hub when set, else EXPO_PUBLIC_LOCAL_HUB_URL,
-// else DEFAULT_HUB_URL: the address the hall reserves for the hub laptop in its router, so
-// residents never have to type anything. Example: http://192.168.254.100:8787
+// Finding the hub (auto IP, Dec 2026): the phone finds the hall laptop by itself on any router.
+// It first tries the last address that worked (or one typed in Profile > Barangay WiFi hub), and
+// if that doesn't answer it asks every address on the phone's own WiFi (for example
+// 192.168.1.1 to 192.168.1.254) "are you a PriorityCare hub?" on port 8787. The first hub that
+// answers is remembered, so the next SOS goes straight there. Nobody has to type an IP address.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Network from 'expo-network';
 
-const KEY = 'pc.localHub.v1';
+const KEY = 'pc.localHub.v1'; // an address typed by hand (optional)
+const FOUND_KEY = 'pc.localHub.found.v1'; // the last address where a hub answered
 const ENV_URL = process.env.EXPO_PUBLIC_LOCAL_HUB_URL || '';
-// Keep in step with HUB_FIXED_IP in wifi-hub/server.mjs (website repo).
+const PORT = 8787;
+// Only a first guess now. Keep in step with HUB_FIXED_IP in wifi-hub/server.mjs (website repo).
 export const DEFAULT_HUB_URL = 'http://192.168.254.100:8787';
+// Home and LTE routers used in the Philippines, tried when the phone can't tell its own WiFi address.
+const COMMON_NETS = ['192.168.254', '192.168.1', '192.168.0', '192.168.8', '192.168.100', '192.168.18'];
 
 export function cleanHubUrl(text) {
   let url = String(text || '').trim().replace(/\/+$/, '');
@@ -23,16 +30,105 @@ export function cleanHubUrl(text) {
   return url;
 }
 
-export async function getHubUrl() {
-  const saved = await AsyncStorage.getItem(KEY).catch(() => null);
-  return cleanHubUrl(saved || ENV_URL || DEFAULT_HUB_URL);
+// The address typed by hand, '' when the phone finds the hub by itself.
+export async function getTypedHubUrl() {
+  return cleanHubUrl((await AsyncStorage.getItem(KEY).catch(() => null)) || '');
 }
 
+// Saves a typed address ('' = find the hub by itself) and forgets the last found one.
 export async function setHubUrl(text) {
   const url = cleanHubUrl(text);
   if (url) await AsyncStorage.setItem(KEY, url);
   else await AsyncStorage.removeItem(KEY);
+  await AsyncStorage.removeItem(FOUND_KEY).catch(() => {});
+  lastGood = null;
   return url;
+}
+
+async function isHub(url, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(`${url}/api/ping`, { signal: ctrl.signal });
+    const data = await res.json();
+    return data?.hub === 'prioritycare' ? data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The networks to search: the phone's own WiFi (e.g. ['192.168.1']), the common router networks
+// when the phone is on WiFi but can't tell its address, or [] when it is not on WiFi at all.
+async function netsToSearch() {
+  try {
+    const state = await Network.getNetworkStateAsync();
+    if (state.type !== Network.NetworkStateType.WIFI) return [];
+    const ip = await Network.getIpAddressAsync();
+    const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec(ip || '');
+    return m && ip !== '0.0.0.0' ? [m[1]] : COMMON_NETS;
+  } catch {
+    return COMMON_NETS;
+  }
+}
+
+// Asks every address on one network at once (64 at a time); the first hub to answer wins.
+async function scanNet(net) {
+  const hosts = Array.from({ length: 254 }, (_, i) => i + 1);
+  for (let i = 0; i < hosts.length; i += 64) {
+    const batch = hosts.slice(i, i + 64).map((h) => `http://${net}.${h}:${PORT}`);
+    const found = await Promise.all(batch.map(async (u) => ((await isHub(u, 900)) ? u : null)));
+    const hit = found.find(Boolean);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+let lastGood = null; // { url, at } in memory, so a burst of calls doesn't ping again
+let searching = null; // one search at a time
+let lastMissAt = 0; // after a search finds nothing, wait a bit before searching again
+
+// Finds the hub now. Returns its address, or null when no hub answers on this WiFi.
+export async function findHub({ force = false } = {}) {
+  if (searching) return searching;
+  searching = (async () => {
+    const typed = await getTypedHubUrl();
+    const found = cleanHubUrl((await AsyncStorage.getItem(FOUND_KEY).catch(() => null)) || '');
+    const known = [...new Set([typed, found, cleanHubUrl(ENV_URL), DEFAULT_HUB_URL].filter(Boolean))];
+    const answers = await Promise.all(known.map((u) => isHub(u, 1500)));
+    const knownHit = known.find((u, i) => answers[i]);
+    if (knownHit) return knownHit;
+    if (!force && Date.now() - lastMissAt < 20000) return null;
+    for (const net of await netsToSearch()) {
+      const hit = await scanNet(net);
+      if (hit) return hit;
+    }
+    lastMissAt = Date.now();
+    return null;
+  })();
+  try {
+    const url = await searching;
+    if (url) {
+      lastGood = { url, at: Date.now() };
+      await AsyncStorage.setItem(FOUND_KEY, url).catch(() => {});
+    }
+    return url;
+  } finally {
+    searching = null;
+  }
+}
+
+// The hub address to use. Checked at most every 30 seconds; when the hub doesn't answer there,
+// the phone looks for it on the WiFi. Falls back to the last known address so callers can still
+// show "Could not reach the barangay WiFi hub" when there is no hub at all.
+export async function getHubUrl() {
+  if (lastGood && Date.now() - lastGood.at < 30000) return lastGood.url;
+  const url = await findHub();
+  if (url) return url;
+  const typed = await getTypedHubUrl();
+  const found = await AsyncStorage.getItem(FOUND_KEY).catch(() => null);
+  return cleanHubUrl(typed || found || ENV_URL || DEFAULT_HUB_URL);
 }
 
 async function hubFetch(url, options = {}, ms = 5000) {
@@ -97,13 +193,14 @@ const RESCUER_KEY = 'pc.localHub.rescuer.v1';
 async function readRescuerToken(uid) {
   const url = await getHubUrl();
   const saved = JSON.parse((await AsyncStorage.getItem(RESCUER_KEY).catch(() => null)) || 'null');
-  return saved && saved.url === url && saved.uid === uid ? { url, token: saved.token } : { url, token: null };
+  // The token belongs to the hub, not to its address, so it keeps working when the hub's IP changes.
+  return saved && saved.uid === uid ? { url, token: saved.token } : { url, token: null };
 }
 
 // profile: the signed-in rescuer. Returns the hub's answer: { status: 'pending', name, team, ... }.
 export async function connectRescuerToHub({ profile, device }) {
   const url = await getHubUrl();
-  if (!url) throw new Error('Type the hall hub address first, then press Save & test.');
+  if (!url) throw new Error('Could not find the hall hub. Are you on the barangay hall WiFi?');
   if (!profile?.uid) throw new Error('Your account details are not loaded yet.');
   const data = await hubFetch(`${url}/api/rescuer/connect`, {
     method: 'POST',

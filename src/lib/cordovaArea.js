@@ -29,4 +29,4 @@ export function barangayAt(lat, lng) {
 
 export const isInCordova = (lat, lng) => barangayAt(lat, lng) !== null;
 
-export const OUTSIDE_CORDOVA_MESSAGE = 'That spot is outside Cordova. Hazards can only be reported inside the municipality.';
+export const OUTSIDE_CORDOVA_MESSAGE = 'That spot is outside the barangays this system covers. Hazards can only be reported inside a covered barangay.';

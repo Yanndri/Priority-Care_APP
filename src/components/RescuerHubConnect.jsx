@@ -1,5 +1,5 @@
 // Rescuer profile: connect this phone to the barangay hall's WiFi hub (rescuers offline, step 2).
-// The rescuer types the hub address, taps Connect to hall, and the hall staff press Allow on
+// The phone finds the hub by itself (or the rescuer types its address), the rescuer taps Connect to hall, and the hall staff press Allow on
 // their laptop. While waiting, this card checks every 5 seconds. See src/lib/localHub.js.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
@@ -60,7 +60,7 @@ export default function RescuerHubConnect({ profile }) {
     <View style={{ gap: 8 }}>
       <HubSetting
         title="BARANGAY HALL WIFI HUB (OFFLINE)"
-        help="When there is no internet, the hall laptop shares its SOS list with rescuers on its WiFi. Type the address shown on the hall's hub screen, then connect."
+        help="When there is no internet, the hall laptop shares its SOS list with rescuers on its WiFi. The phone finds the hall by itself. Tap Find hall, then connect."
         onSaved={refresh /* a new address has no connection yet; the same address keeps it */}
       />
       <View style={styles.card}>

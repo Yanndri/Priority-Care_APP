@@ -240,8 +240,8 @@ Bluetooth: ${bleError.message}`);
       setSosChips([]);
       if (!coords) Alert.alert('SOS sent', 'Location was not available, so your registered home location was sent instead.');
       else if (!isInCordova(coords.lat, coords.lng)) {
-        Alert.alert('You are outside Cordova',
-          'Your SOS was sent to your barangay in Cordova. They will contact the MDRRMO of the town where you are. If it is life-threatening, also call 911.');
+        Alert.alert('You are outside the coverage area',
+          'Your SOS was sent to your home barangay. They will contact the MDRRMO of the town where you are. If it is life-threatening, also call 911.');
       }
     } catch (e) {
       Alert.alert('SOS not sent', `${e.message}\n\nIf you cannot get through, call the MDRRMO hotline.`);

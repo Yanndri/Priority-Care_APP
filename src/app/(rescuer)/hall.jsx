@@ -238,7 +238,7 @@ export default function HallSosScreen() {
           <Text style={styles.bigText}>This phone is not connected to the hall.</Text>
           <Text style={styles.help}>
             {hub.status === 'pending' ? 'The hall has not pressed Allow yet. Ask the staff at the hall laptop.'
-              : 'On the hall WiFi, open Profile, type the hub address and tap Connect to hall. The staff then press Allow on their laptop.'}
+              : 'On the hall WiFi, open Profile, tap Find hall, then Connect to hall. The staff then press Allow on their laptop.'}
           </Text>
           <TouchableOpacity style={styles.primary} onPress={() => router.replace('/(rescuer)/profile')}>
             <Text style={styles.primaryText}>Open Profile</Text>

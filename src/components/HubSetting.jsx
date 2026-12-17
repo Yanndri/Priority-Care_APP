@@ -1,7 +1,7 @@
 // Profile card for the barangay WiFi hub address (offline SOS). See src/lib/localHub.js.
 import React, { useEffect, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
-import { getHubUrl, setHubUrl, pingHub, DEFAULT_HUB_URL } from '../lib/localHub';
+import { getTypedHubUrl, setHubUrl, pingHub, findHub } from '../lib/localHub';
 import { FONT_SIZES, FONT_WEIGHTS } from '../constants/typography';
 
 // title / help / onSaved let the rescuer profile reuse this card (RescuerHubConnect).
@@ -10,7 +10,8 @@ export default function HubSetting({ title, help, onSaved } = {}) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null); // {ok, text}
 
-  useEffect(() => { getHubUrl().then(setUrl); }, []);
+  // The box is only for typing an address by hand; empty means "find the hall by itself".
+  useEffect(() => { getTypedHubUrl().then(setUrl); }, []);
 
   const saveAndTest = async () => {
     setBusy(true);
@@ -19,12 +20,13 @@ export default function HubSetting({ title, help, onSaved } = {}) {
       const saved = await setHubUrl(url);
       setUrl(saved);
       onSaved?.(saved);
-      const now = saved || (await getHubUrl());
-      if (!saved) setUrl(now);
+      const now = saved || (await findHub({ force: true }));
+      if (!now) throw new Error('No hall hub answered on this WiFi. Are you on the barangay hall WiFi, and is the hall laptop on?');
       const hub = await pingHub(now);
-      setStatus({ ok: true, text: `Connected to ${hub.name}. Internet at the hall: ${hub.online ? 'online' : 'offline'}.` });
+      const where = now.replace('http://', '');
+      setStatus({ ok: true, text: `Connected to ${hub.name} (${where}). Internet at the hall: ${hub.online ? 'online' : 'offline'}.` });
     } catch (e) {
-      setStatus({ ok: false, text: `Saved, but the hub did not answer. ${e.message}` });
+      setStatus({ ok: false, text: url.trim() ? `Saved, but the hub did not answer. ${e.message}` : e.message });
     } finally {
       setBusy(false);
     }
@@ -34,20 +36,20 @@ export default function HubSetting({ title, help, onSaved } = {}) {
     <View style={styles.card}>
       <Text style={styles.title}>{title || 'BARANGAY WIFI HUB (OFFLINE SOS)'}</Text>
       <Text style={styles.help}>
-        {help || 'If your phone has no internet but is on the barangay hall WiFi, your SOS goes to the hall instead. This is already filled in. Change it only if the hall gives you a different address. Clear it to go back to the default.'}
+        {help || 'If your phone has no internet but is on the barangay hall WiFi, your SOS goes to the hall instead. The phone finds the hall by itself. Leave the box empty and tap Find hall to check. Type an address only if the hall gives you one.'}
       </Text>
       <View style={styles.row}>
         <TextInput
           style={styles.input}
           value={url}
           onChangeText={(v) => { setUrl(v); setStatus(null); }}
-          placeholder={DEFAULT_HUB_URL.replace('http://', '')}
+          placeholder="Finds it by itself"
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
         />
         <TouchableOpacity style={styles.button} onPress={saveAndTest} disabled={busy} activeOpacity={0.75}>
-          {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.buttonText}>Save & test</Text>}
+          {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.buttonText}>{url.trim() ? 'Save & test' : 'Find hall'}</Text>}
         </TouchableOpacity>
       </View>
       {status && <Text style={[styles.status, { color: status.ok ? '#15803D' : '#B91C1C' }]}>{status.text}</Text>}

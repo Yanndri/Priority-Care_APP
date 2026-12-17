@@ -640,7 +640,7 @@ export default function RescuerMapScreen() {
         onHazardCoordinateDrop={(coords) => {
           setIsDroppingHazard(false);
           if (!isInCordova(coords.lat, coords.lng)) {
-            Alert.alert('Outside Cordova', OUTSIDE_CORDOVA_MESSAGE);
+            Alert.alert('Outside coverage area', OUTSIDE_CORDOVA_MESSAGE);
             return;
           }
           setPendingCoords(coords);

@@ -57,7 +57,7 @@ export default function LoginScreen() {
       <View style={styles.brandBox}>
         <Text style={styles.badge}>MDRRMO CORDOVA</Text>
         <Text style={styles.title}>PriorityCare</Text>
-        <Text style={styles.sub}>Disaster rescue and evacuation for Cordova, Cebu</Text>
+        <Text style={styles.sub}>Disaster rescue and evacuation for every barangay</Text>
       </View>
 
       <View style={styles.card}>

@@ -33,7 +33,7 @@ export default function RescuerProfileScreen() {
       setMapInfo(info);
       Alert.alert('Map saved 📦', info.tiles < info.total
         ? `${info.tiles} of ${info.total} map pieces saved. Tap Update with a better signal to get the rest.`
-        : 'The map of Cordova is saved on this phone and works without signal.');
+        : 'The area map is saved on this phone and works without signal.');
     } catch (e) {
       Alert.alert('Not saved', 'Could not save the map. Check your connection and try again.');
     } finally {
@@ -77,7 +77,7 @@ export default function RescuerProfileScreen() {
         {/* Name and unit skills */}
         <View style={styles.card}>
           <Text style={styles.label}>NAME & SKILLS</Text>
-          <Text style={styles.val}>{myName || 'Responder'} • MDRRMO Cordova</Text>
+          <Text style={styles.val}>{myName || 'Responder'} • MDRRMO</Text>
           <Text style={styles.subVal}>
             {capabilities.length ? capabilities.join(' • ') : 'Ask your administrator to add you to a response unit.'}
           </Text>
@@ -88,7 +88,7 @@ export default function RescuerProfileScreen() {
           <Text style={styles.label}>OFFLINE MAP</Text>
           <View style={styles.toolRow}>
             <View style={{ flex: 1, paddingRight: 8 }}>
-              <Text style={styles.val}>{mapInfo ? 'Cordova map saved' : 'Not saved yet'}</Text>
+              <Text style={styles.val}>{mapInfo ? 'Area map saved' : 'Not saved yet'}</Text>
               <Text style={styles.subVal}>
                 {progress ? `Saving… ${progress}` : mapInfo
                   ? `Saved ${new Date(mapInfo.savedAt).toLocaleDateString()} • works without signal`

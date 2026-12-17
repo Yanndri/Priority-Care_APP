@@ -282,7 +282,7 @@ export default function ResidentEvacMapScreen() {
         onHazardCoordinateDrop={(c) => {
           setIsDroppingHazard(false);
           if (!isInCordova(c.lat, c.lng)) {
-            Alert.alert('Outside Cordova', OUTSIDE_CORDOVA_MESSAGE);
+            Alert.alert('Outside coverage area', OUTSIDE_CORDOVA_MESSAGE);
             return;
           }
           setPendingCoords(c);
