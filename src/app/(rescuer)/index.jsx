@@ -9,6 +9,19 @@ import { sortResidentsByVPI, getVPITheme } from '../../utils/vpi';
 import { useSession } from '../../components/SessionProvider';
 import { rescuerHubFetch, getRescuerHubStatus, flushFieldUpdates, sendTeamPosition, teamPositionDue } from '../../lib/localHub';
 import { getCurrentCoords } from '../../lib/location';
+import { subscribeBle } from '../../lib/bleRelay';
+
+// [BLE-NEARBY] How many SOS this phone heard over Bluetooth that still need a rescuer (red badge
+// on "Nearby SOS"), and whether this rescuer is handling one.
+function useNearbyBleCount() {
+  const [state, setState] = useState({ open: 0, mine: false });
+  useEffect(() => subscribeBle((s) => {
+    const open = (s.nearby || []).filter((n) => n.sos && !n.cancel
+      && !Object.values(n.rescuers || {}).some((r) => r.code !== 0)).length;
+    setState((cur) => (cur.open === open && cur.mine === Boolean(s.job) ? cur : { open, mine: Boolean(s.job) }));
+  }), []);
+  return state;
+}
 
 // How many SOS the barangay hall's WiFi hub is holding, for the red badge on "Hall SOS", and the
 // SOS the hall gave this phone's team (sent by the hall or claimed), for the blue banner.
@@ -66,6 +79,7 @@ export default function RescuerDispatchScreen() {
   const feed = useRescuerFeed();
   const { profile } = useSession();
   const { count: hallCount, mine: hallMine } = useHallSosCount(profile);
+  const nearbyBle = useNearbyBleCount();
   const unitLabel = feed.me?.unitLabel || '—';
 
   // Filter: calls assigned to my unit first, then my barangay, then all of Cordova (mutual aid).
@@ -114,6 +128,15 @@ export default function RescuerDispatchScreen() {
               </View>
             )}
           </TouchableOpacity>
+          {/* [BLE-NEARBY] SOS heard over Bluetooth (no internet, no hall WiFi needed) */}
+          <TouchableOpacity style={[styles.mapBtn, styles.bleBtn]} onPress={() => router.push('/(rescuer)/nearby')}>
+            <Text style={styles.mapBtnText}>📡 Nearby</Text>
+            {nearbyBle.open > 0 && (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{nearbyBle.open > 99 ? '99+' : nearbyBle.open}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
           <TouchableOpacity style={styles.mapBtn} onPress={() => router.replace('/(rescuer)/map')}>
             <Text style={styles.mapBtnText}>🗺️ Map</Text>
           </TouchableOpacity>
@@ -130,6 +153,14 @@ export default function RescuerDispatchScreen() {
             </Text>
           ))}
           <Text style={styles.hallJobOpen}>Open Hall SOS →</Text>
+        </TouchableOpacity>
+      )}
+
+      {/* [BLE-STATUS] This rescuer accepted an SOS over Bluetooth */}
+      {nearbyBle.mine && (
+        <TouchableOpacity style={styles.hallJob} onPress={() => router.push('/(rescuer)/nearby')} activeOpacity={0.85}>
+          <Text style={styles.hallJobTitle}>📡 YOU ACCEPTED A BLUETOOTH SOS</Text>
+          <Text style={styles.hallJobOpen}>Open Nearby SOS →</Text>
         </TouchableOpacity>
       )}
 
@@ -295,6 +326,7 @@ const styles = StyleSheet.create({
   mapBtn: { backgroundColor: '#1E3A8A', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 },
   mapBtnText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
   hallBtn: { backgroundColor: '#0F766E' },
+  bleBtn: { backgroundColor: '#7C3AED' },
   badge: { position: 'absolute', top: -7, right: -7, minWidth: 19, height: 19, borderRadius: 10, paddingHorizontal: 4,
     backgroundColor: '#DC2626', borderWidth: 2, borderColor: '#FFF', alignItems: 'center', justifyContent: 'center' },
   badgeText: { color: '#FFF', fontSize: 10, fontWeight: '900' },

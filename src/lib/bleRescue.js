@@ -1,0 +1,112 @@
+// Rescuer side of Bluetooth SOS (Dec 2026): the saved resident list and the queue.
+//
+// ===== Ctrl+F guide (full list: docs/BLUETOOTH_RESCUER.md) =====
+//   [BLE-ROSTER]  the town's resident list saved on the rescuer phone (for names and needs offline)
+//   [BLE-QUEUE]   the order of the Nearby SOS list: most urgent first, then who sent first
+//
+// The Bluetooth messages themselves (SOS, info, accept, cancel) are in src/lib/bleRelay.js.
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { supabase } from './supabase';
+import { calculateVPI, getVPIPriority } from '../utils/vpi';
+import { NEEDS, NEED_LABELS, winnerOf } from './bleRelay';
+
+// [BLE-ROSTER] Saved on the rescuer phone while signed in. Only rescue details: name, place,
+// household people and their needs, contact numbers. Wiped on sign-out (SessionProvider) and
+// only opened for the same rescuer who saved it.
+const ROSTER_KEY = 'pc.ble.roster.v1';
+const REFRESH_EVERY_MS = 10 * 60000; // refresh at most every 10 minutes while online
+
+let memory = null; // { owner, saved_at, towns, residents, byUid }
+
+const ageOf = (birthdate) => (birthdate ? (Date.now() - new Date(birthdate).getTime()) / (365.25 * 864e5) : 0);
+
+// [BLE-QUEUE] Same VPI formula as the rest of the app (src/utils/vpi.js), from the saved list.
+export function rosterVpi(r) {
+  const people = [{ mobility: r.mobility, age_group: ageOf(r.birthdate) >= 60 ? 'senior' : 'adult', is_pregnant: r.is_pregnant }, ...(r.people || [])];
+  const count = (fn) => people.filter(fn).length;
+  return calculateVPI({
+    nonAmbulatoryCount: count((p) => ['bedridden', 'wheelchair', 'non_ambulatory'].includes(p.mobility)),
+    semiCount: count((p) => ['assisted', 'semi_ambulatory'].includes(p.mobility)),
+    childrenCount: count((p) => ['infant', 'child'].includes(p.age_group)),
+    seniorsCount: count((p) => p.age_group === 'senior'),
+    pregnantCount: count((p) => p.is_pregnant),
+    houseType: r.house_type || 'concrete',
+  });
+}
+// [BLE-QUEUE] Not on the saved list: a rough VPI from the needs the resident's phone sent ([BLE-INFO]).
+export function needsVpi(needs = 0) {
+  return calculateVPI({
+    nonAmbulatoryCount: needs & NEEDS.CANNOT_WALK ? 1 : 0,
+    semiCount: needs & NEEDS.NEEDS_HELP_WALKING ? 1 : 0,
+    childrenCount: needs & NEEDS.CHILD ? 1 : 0,
+    seniorsCount: needs & NEEDS.SENIOR ? 1 : 0,
+    pregnantCount: needs & NEEDS.PREGNANT ? 1 : 0,
+  });
+}
+export const needsText = (needs = 0) => NEED_LABELS.filter(([bit]) => needs & bit).map(([, label]) => label);
+
+function index(saved) {
+  const byUid = {};
+  for (const r of saved.residents || []) byUid[r.uid] = { ...r, vpi: rosterVpi(r) };
+  return { ...saved, byUid };
+}
+
+// [BLE-ROSTER] Read the saved list (only for the rescuer who saved it).
+export async function loadRoster(profile) {
+  if (!profile?.uid) return null;
+  if (memory?.owner === profile.uid) return memory;
+  try {
+    const saved = JSON.parse((await AsyncStorage.getItem(ROSTER_KEY)) || 'null');
+    memory = saved && saved.owner === profile.uid ? index(saved) : null;
+  } catch { memory = null; }
+  return memory;
+}
+
+// [BLE-ROSTER] Download the town's residents again (database: get_ble_rescuer_roster). Quietly
+// does nothing with no internet; the old saved list stays.
+export async function refreshRoster(profile, { force = false } = {}) {
+  if (profile?.role !== 'rescuer') return null;
+  const cur = await loadRoster(profile);
+  if (!force && cur && Date.now() - new Date(cur.saved_at).getTime() < REFRESH_EVERY_MS) return cur;
+  try {
+    const { data, error } = await supabase.rpc('get_ble_rescuer_roster');
+    if (error || !data) return cur;
+    const saved = { owner: profile.uid, saved_at: data.saved_at, towns: data.towns || [], residents: data.residents || [] };
+    await AsyncStorage.setItem(ROSTER_KEY, JSON.stringify(saved));
+    memory = index(saved);
+    return memory;
+  } catch { return cur; }
+}
+
+// [BLE-ROSTER] Sign-out: the list leaves the phone.
+export async function wipeRoster() {
+  memory = null;
+  await AsyncStorage.removeItem(ROSTER_KEY).catch(() => {});
+}
+
+// [BLE-QUEUE] Turns what the rescuer phone heard into the Nearby SOS list.
+// Each row: who (saved list first, else the short Bluetooth info), urgency, and its state.
+// Order: open SOS by VPI (highest first), ties by who sent first; then taken by others; then closed.
+export function buildQueue(nearby = [], roster, myJob, myUid) {
+  const rows = nearby.filter((n) => n.sos).map((n) => {
+    const r = roster?.byUid?.[n.sos.uid] || null;
+    const vpi = r ? r.vpi : needsVpi(n.info?.needs);
+    const holder = winnerOf(n.rescuers);
+    const mine = myJob?.id === n.id;
+    const state = n.cancel ? 'cancelled'
+      : mine ? 'mine'
+      : holder?.code === 3 ? 'rescued'
+      : holder ? 'taken'
+      : 'open';
+    return {
+      id: n.id, n, resident: r, vpi, priority: getVPIPriority(vpi), state, holder, mine,
+      name: r?.name || n.info?.shortName || 'Unknown resident',
+      onList: Boolean(r),
+      needs: r ? null : needsText(n.info?.needs),
+      size: n.sos.headcount || n.info?.size || 1,
+      sent_ms: n.sent_ms || n.heard_ms,
+    };
+  });
+  const group = { mine: 0, open: 1, taken: 2, rescued: 3, cancelled: 4 };
+  return rows.sort((x, y) => group[x.state] - group[y.state] || y.vpi - x.vpi || x.sent_ms - y.sent_ms);
+}

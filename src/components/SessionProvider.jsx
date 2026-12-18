@@ -10,6 +10,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { getMyProfile, onLiveSignal } from '../services/api';
+import { wipeRoster } from '../lib/bleRescue';
+import { forgetBleNearby } from '../lib/bleRelay';
 
 const PROFILE_KEY = 'pc.profile.v1';
 const RETRY_MS = 30000;
@@ -30,7 +32,11 @@ async function readSavedProfile(uid) {
   }
 }
 const saveProfile = (p) => AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(p)).catch(() => {});
-const forgetProfile = () => AsyncStorage.removeItem(PROFILE_KEY).catch(() => {});
+// Signing out also removes what a rescuer phone saved for Bluetooth SOS: the town's resident list
+// [BLE-ROSTER] and the list of SOS it heard [BLE-NEARBY] (both have names).
+const forgetProfile = () => Promise.all([
+  AsyncStorage.removeItem(PROFILE_KEY).catch(() => {}), wipeRoster(), forgetBleNearby(),
+]);
 
 export function SessionProvider({ children }) {
   const [profile, setProfile] = useState(null);

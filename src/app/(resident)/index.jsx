@@ -18,7 +18,7 @@ import { useMyRescue, RescueStatusCard } from '../../components/RescueWatcher';
 import { getCurrentCoords, distanceMeters, formatDistance, shelterLoad } from '../../lib/location';
 import { isInCordova } from '../../lib/cordovaArea';
 import { sendSosToHub, sendCancelToHub, isNoConnection, getHubSosStatus, hallLineFromNote, noteWithoutHub } from '../../lib/localHub';
-import { sendSosOverBle, cancelOwnBleSos, subscribeBle } from '../../lib/bleRelay';
+import { sendSosOverBle, cancelOwnBleSos, subscribeBle, needsFromHousehold } from '../../lib/bleRelay';
 
 const clock = (iso) => {
   if (!iso) return '';
@@ -158,15 +158,18 @@ export default function ResidentDashboard() {
     return () => { stop = true; clearInterval(timer); };
   }, [hubSosId]);
 
-  // SOS sent over Bluetooth: how many nearby phones heard it, and whether one delivered it.
+  // SOS sent over Bluetooth: how many nearby phones heard it, whether one delivered it, and
+  // [BLE-STATUS] which rescuer accepted it over Bluetooth (accepted / on scene / rescued).
   const bleId = sos?.via_ble && sos?.status === 'active' ? sos.ble_id : null;
   useEffect(() => {
     if (!bleId) return undefined;
     return subscribeBle((s) => {
       if (!s.own || s.own.id !== bleId) return;
+      const rescuer = s.own.rescuer || null;
       setSos((cur) => (cur && cur.ble_id === bleId
-        && (cur.ble_heard !== s.own.heard || cur.ble_delivered !== s.own.delivered)
-        ? { ...cur, ble_heard: s.own.heard, ble_delivered: s.own.delivered } : cur));
+        && (cur.ble_heard !== s.own.heard || cur.ble_delivered !== s.own.delivered
+          || JSON.stringify(cur.ble_rescuer || null) !== JSON.stringify(rescuer) || Boolean(cur.ble_gave_back) !== s.own.gaveBack)
+        ? { ...cur, ble_heard: s.own.heard, ble_delivered: s.own.delivered, ble_rescuer: rescuer, ble_gave_back: s.own.gaveBack } : cur));
     });
   }, [bleId]);
 
@@ -211,7 +214,9 @@ export default function ResidentDashboard() {
           // Last way out: nearby PriorityCare phones over Bluetooth pass it on to the hall.
           let ble;
           try {
-            ble = await sendSosOverBle({ profile, type: selectedEmergency.id, coords, headcount: sosTotal });
+            // [BLE-INFO] also sends a short name, household size and needs, for rescuers with no saved list
+            ble = await sendSosOverBle({ profile, type: selectedEmergency.id, coords, headcount: sosTotal,
+                                         needs: needsFromHousehold(profile?.resident, people) });
           } catch (bleError) {
             throw new Error(`No internet, and the barangay WiFi hub was not reached either.
 ${hubError.message}
@@ -254,11 +259,23 @@ Bluetooth: ${bleError.message}`);
     setCancelModalVisible(false);
     setBusy(true);
     try {
-      // Still only on Bluetooth (no phone has delivered it yet): just stop calling for help.
-      if (sos?.via_ble && !sos.ble_delivered) {
-        await cancelOwnBleSos();
+      // [BLE-CANCEL] Sent over Bluetooth: the cancel goes out over Bluetooth too (repeated for 30 minutes,
+      // passed on by up to 3 phones, which then drop the SOS). The phone keeps trying to tell the
+      // website and the hall by itself, so the SOS never shows up there later.
+      if (sos?.via_ble) {
+        await cancelOwnBleSos(reason);
+        let told = '';
+        try {
+          await Promise.race([cancelSos(reason), new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000))]);
+          told = 'The responders were told. ';
+        } catch {
+          try {
+            await sendCancelToHub({ profile, reason, alertId: sos?.alert_id, sosId: sos?.hub_sos_id });
+            told = 'The barangay hall was told over its WiFi. ';
+          } catch { /* the Bluetooth cancel keeps trying */ }
+        }
         setSos({ ...sos, status: 'cancelled', app_status: 'CANCELLED', cancel_reason: reason });
-        Alert.alert('SOS canceled ✅', 'Your phone stopped calling for help over Bluetooth. No phone had passed it to the barangay hall yet.');
+        Alert.alert('SOS canceled ✅', `${told}Your phone also tells nearby phones over Bluetooth for the next 30 minutes, so they stop passing your SOS on${sos.ble_rescuer ? ' and the rescuer knows' : ''}. Keep PriorityCare open for a while.`);
         return;
       }
       try {
@@ -480,8 +497,13 @@ ${hubError.message}`);
                     </View>
                   ) : null;
                 })()}
-                <Text style={sos.ticket || sos.hub_team?.team ? styles.stepDone : styles.stepActive}>
-                  {sos.ticket ? `✓ 2. ${sos.ticket.unit_name || 'Rescue team'} assigned (${sos.ticket.status.replace('_', ' ')})`
+                <Text style={sos.ticket || sos.hub_team?.team || sos.ble_rescuer ? styles.stepDone : styles.stepActive}>
+                  {/* [BLE-STATUS] a rescuer accepted over Bluetooth (no internet needed) */}
+                  {sos.ble_rescuer?.code === 3 ? `✅ 2. Rescuer ${sos.ble_rescuer.name} marked you rescued`
+                    : sos.ble_rescuer?.code === 2 ? `📍 2. Rescuer ${sos.ble_rescuer.name} is with you`
+                    : sos.ble_rescuer ? `🚑 2. Rescuer ${sos.ble_rescuer.name} accepted at ${clock(new Date(sos.ble_rescuer.accepted_ms).toISOString())} and is coming (told over Bluetooth)`
+                    : sos.via_ble && sos.ble_gave_back && !sos.ticket ? '↩️ 2. The rescuer could not come. Waiting for another rescuer. Stay where you are if it is safe.'
+                    : sos.ticket ? `✓ 2. ${sos.ticket.unit_name || 'Rescue team'} assigned (${sos.ticket.status.replace('_', ' ')})`
                     : sos.hub_team?.team ? `✓ 2. ${sos.hub_team.team} took your SOS at the barangay hall`
                     : '● 2. Waiting for a rescue team to be assigned'}
                 </Text>
@@ -500,7 +522,14 @@ ${hubError.message}`);
                   <Text style={styles.btnPrimaryText}>🗺️ Map</Text>
                 </TouchableOpacity>
                 {/* Cancel SOS button */}
-                <TouchableOpacity style={styles.btnCancelDistress} onPress={() => setCancelModalVisible(true)} disabled={busy}>
+                {/* [BLE-CANCEL] A rescuer already accepted over Bluetooth: ask first */}
+                <TouchableOpacity style={styles.btnCancelDistress} disabled={busy}
+                  onPress={() => (sos.ble_rescuer && sos.ble_rescuer.code < 3
+                    ? Alert.alert('A rescuer is coming', `Rescuer ${sos.ble_rescuer.name} accepted your SOS. Cancel anyway?`, [
+                      { text: 'Keep my SOS', style: 'cancel' },
+                      { text: 'Cancel anyway', style: 'destructive', onPress: () => setCancelModalVisible(true) },
+                    ])
+                    : setCancelModalVisible(true))}>
                   <Text style={styles.btnCancelDistressText}>✕ Cancel SOS</Text>
                 </TouchableOpacity>
               </View>

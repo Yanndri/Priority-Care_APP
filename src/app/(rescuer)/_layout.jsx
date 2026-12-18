@@ -21,6 +21,8 @@ export default function RescuerLayout() {
       <Stack.Screen name="alerts" />
       <Stack.Screen name="profile" />
       <Stack.Screen name="hall" />
+      {/* [BLE-NEARBY] SOS heard over Bluetooth, accept with no internet */}
+      <Stack.Screen name="nearby" />
     </Stack>
     </>
   );
