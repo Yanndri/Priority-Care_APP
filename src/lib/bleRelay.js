@@ -39,7 +39,7 @@
 //   delivered = byte 0, id (6 bytes), where (1 = hall, 2 = internet)
 //   info    A = byte 0, id (6 bytes), scrambled (16 bytes): short name (12, like "Jose D."), household size (1), needs (1), "PC"
 //   status  A = byte 0, id (6 bytes), scrambled rescuer account id (16 bytes)
-//   status  B = id (6 bytes), scrambled (16 bytes): first 2 bytes of the rescuer id (check), status (1),
+//   status  B = id (6 bytes), scrambled (16 bytes): 2-byte check of the rescuer id (tagOf), status (1),
 //               accept time in seconds (4), rescuer first name (9)
 //   cancel    = byte 0, id (6 bytes), scrambled (7 bytes): "PC", reason (1), cancel time in seconds (4)
 // Every scrambled part is 16 bytes or less (one AES block), so the database can unscramble it simply.
@@ -100,6 +100,13 @@ const hexText = (hex) => String.fromCharCode(...fromHex(hex).filter((c) => c >= 
 const uidToHex = (uid) => String(uid).replace(/-/g, '').toLowerCase();
 const hexToUid = (h) => `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 const nowS = () => Math.floor(Date.now() / 1000);
+// [BLE-STATUS] 2-byte check of a rescuer id: all 16 bytes folded together (XOR of 8 pairs), so ids
+// that start the same (like the demo accounts d2000000-...-01 and -02) still get different checks.
+const tagOf = (uidHex) => {
+  let t = 0;
+  for (let i = 0; i < 32; i += 4) t ^= parseInt(uidHex.slice(i, i + 4), 16);
+  return t.toString(16).padStart(4, '0');
+};
 // A random id for each rescue step, so the database counts a step once however often it is sent.
 export const newStepId = () => {
   const h = randomHex(16).split('');
@@ -124,7 +131,7 @@ function makeInfoPacket({ id, shortName, size, needs, hops = 0 }) {
 function makeStatusPackets({ id, rescuerUid, code, acceptedS, name, hops = 0 }) {
   const uidHex = uidToHex(rescuerUid);
   const a = byteHex(KIND.STATUS * 16 + hops) + id + scramble(id, PART.STATUS_A, uidHex);
-  const b = id + scramble(id, PART.STATUS_B, uidHex.slice(0, 4) + byteHex(code) + uint32Hex(acceptedS) + textHex(name, 9));
+  const b = id + scramble(id, PART.STATUS_B, tagOf(uidHex) + byteHex(code) + uint32Hex(acceptedS) + textHex(name, 9));
   return { a, b };
 }
 // [BLE-CANCEL] The resident's cancel. reason = 'self_evacuated' | 'threat_receded' | 'accidental'.
@@ -211,9 +218,9 @@ const snapshot = () => ({
     rescuer: (() => { const w = winnerOf(engine.own.rescuers); return w ? { name: w.name, code: w.code, accepted_ms: w.acceptedS * 1000 } : null; })(),
     gaveBack: Object.values(engine.own.rescuers || {}).some((s) => s.code === STATUS.GAVE_BACK),
   } : null,
-  nearby: engine.nearby,
+  nearby: engine.nearby.slice(), // copies, so screens see a change
   job: activeJob() || null,
-  jobs: engine.jobs,
+  jobs: engine.jobs.slice(),
   error: engine.error,
 });
 const notify = () => { const s = snapshot(); engine.listeners.forEach((fn) => { try { fn(s); } catch { /* ignore */ } }); };
@@ -397,7 +404,7 @@ function onInfo(a, head, carried) {
 }
 
 // [BLE-STATUS] A status comes in two halves (A has the rescuer id, B the status). Match them by
-// the first 2 bytes of the rescuer id, which B carries as a check.
+// the 2-byte check of the rescuer id (tagOf), which B carries.
 function onStatusHalf(a, b, head) {
   if (!knows(head.id)) return;
   const parts = engine.statusParts.get(head.id) || { as: [], bs: [] };
@@ -405,7 +412,7 @@ function onStatusHalf(a, b, head) {
   if (b && b.length === 44 && b.slice(0, 12) === head.id) parts.bs = [{ ...readStatusB(b), b }, ...parts.bs.filter((x) => x.b !== b)].slice(0, 6);
   engine.statusParts.set(head.id, parts);
   for (const sa of parts.as) {
-    const sb = parts.bs.find((x) => x.tag === sa.uidHex.slice(0, 4));
+    const sb = parts.bs.find((x) => x.tag === tagOf(sa.uidHex));
     if (sb) onStatus({ id: head.id, hops: sa.hops, uidHex: sa.uidHex, code: sb.code, acceptedS: sb.acceptedS, name: sb.name, a: sa.a, b: sb.b });
   }
 }
@@ -422,9 +429,10 @@ function onStatus(st) {
   let fresh = false;
   for (const map of holders) {
     const old = map[st.uidHex];
-    // Same rescuer: keep the later step (accepted 1 -> on scene 2 -> rescued 3; gave back ends it).
+    // Same rescuer: a newer accept wins; same accept, keep the later step
+    // (accepted 1 -> on scene 2 -> rescued 3; gave back ends it). Old copies still going around are ignored.
     const rank = (c) => (c === STATUS.GAVE_BACK ? 9 : c);
-    if (!old || rank(st.code) > rank(old.code) || st.acceptedS !== old.acceptedS) {
+    if (!old || st.acceptedS > old.acceptedS || (st.acceptedS === old.acceptedS && rank(st.code) > rank(old.code))) {
       map[st.uidHex] = { uidHex: st.uidHex, code: st.code, acceptedS: st.acceptedS, name: st.name };
       fresh = true;
     }
@@ -451,7 +459,11 @@ function checkLostJob(id) {
     job.lost_to = w.name || 'Another rescuer';
     job.done_ms = Date.now();
     job.steps.forEach((s) => { if (!s.result) s.result = 'lost'; });
-    engine.outbound.delete(`mystatus:${id}`);
+    // Say "gave back" for 30 minutes, so no phone keeps counting this rescuer as holding it.
+    job.code = STATUS.GAVE_BACK;
+    recordMine(job);
+    const p = makeStatusPackets({ id, rescuerUid: job.rescuer_uid, code: job.code, acceptedS: job.accepted_s, name: job.name });
+    broadcast(`mystatus:${id}`, p.a, p.b, CANCEL_REPEAT_MS);
     saveJobs();
   }
 }
@@ -484,10 +496,10 @@ function onCancel(a, head, carried) {
   notify();
 }
 function queueCancelUpload(a, id) {
-  if (engine.cancelUploads.some((u) => u.id === id)) return;
+  if (engine.cancelUploads.some((u) => u.id === id)) return Promise.resolve();
   engine.cancelUploads.unshift({ a: withHops(a, 0), id, at_ms: Date.now(), done: false, hub: false });
-  saveCancelUploads();
   setTimeout(deliverAll, 300);
+  return saveCancelUploads();
 }
 
 // ---------- broadcasting ----------
@@ -710,7 +722,7 @@ export async function cancelOwnBleSos(reason = 'accidental') {
   engine.outbound.delete(`sos:${id}`);
   engine.outbound.delete(`info:${id}`);
   await saveOwn();
-  queueCancelUpload(a, id);
+  await queueCancelUpload(a, id); // saved first: a restart reads the list back from the phone
   if (!engine.running) await restartBle();
   broadcast(`cancel:${id}`, a, '', CANCEL_REPEAT_MS);
   notify();
@@ -725,6 +737,16 @@ function broadcastJob(job) {
   if (left <= 0) return;
   const p = makeStatusPackets({ id: job.id, rescuerUid: job.rescuer_uid, code: job.code, acceptedS: job.accepted_s, name: job.name });
   broadcast(`mystatus:${job.id}`, p.a, p.b, left);
+}
+
+// My own status, kept in the Nearby item too, so my list shows "Rescued by Jerome" (not "open")
+// after I finish, and the first-to-accept check counts me.
+function recordMine(job) {
+  const n = engine.nearby.find((x) => x.id === job.id);
+  if (!n) return;
+  const uidHex = uidToHex(job.rescuer_uid);
+  n.rescuers = { ...(n.rescuers || {}), [uidHex]: { uidHex, code: job.code, acceptedS: job.accepted_s, name: job.name } };
+  saveNearby();
 }
 
 // [BLE-ACCEPT] The rescuer taps Accept on the Nearby SOS screen.
@@ -746,6 +768,7 @@ export async function acceptBleSos(id) {
   };
   engine.jobs.unshift(job);
   await saveJobs();
+  recordMine(job);
   broadcastJob(job);
   notify();
   setTimeout(deliverAll, 500);
@@ -762,6 +785,7 @@ export async function updateBleJob(kind) {
   job.steps.push({ id: newStepId(), kind, at_ms: Date.now() });
   if (code === STATUS.RESCUED || code === STATUS.GAVE_BACK) job.done_ms = Date.now();
   await saveJobs();
+  recordMine(job);
   broadcastJob(job);
   notify();
   setTimeout(deliverAll, 500);
