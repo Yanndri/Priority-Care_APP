@@ -99,6 +99,27 @@ export function distanceMeters(a, b) {
 
 export const formatDistance = (m) => (m == null ? '' : m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1)} km`);
 
+// Compass direction from a to b, e.g. "north-east".
+export function direction(a, b) {
+  if (!a || !b || b.lat == null) return '';
+  const rad = (d) => (d * Math.PI) / 180;
+  const y = Math.sin(rad(b.lng - a.lng)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lng - a.lng));
+  const deg = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(deg / 45) % 8];
+}
+
+// [BLE-DISTANCE] "📍 120 m north-east of you", for the Nearby SOS and Hall SOS screens. Worked out on
+// this phone from two positions, its own GPS and the one inside the SOS, so it needs no internet.
+// Under 20 m a phone's GPS can't tell the direction, so it only says "very near you".
+// fromHome = the SOS had no GPS, so the place is the resident's home pin.
+export function distanceText(me, place, fromHome = false) {
+  const m = distanceMeters(me, place);
+  if (m == null) return '';
+  const where = m < 20 ? 'Very near you (under 20 m)' : `${formatDistance(m)} ${direction(me, place)} of you`;
+  return `📍 ${where}${fromHome ? ' (home pin, no GPS in the SOS)' : ''}`;
+}
+
 // Occupancy color and label used by every shelter card.
 export function shelterLoad(center) {
   const capacity = Number(center.capacity) || 0;

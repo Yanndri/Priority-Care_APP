@@ -3,8 +3,9 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { useSession } from './SessionProvider';
-import { bleSupported, startBle, stopBle } from '../lib/bleRelay';
+import { bleState, bleSupported, startBle, stopBle, subscribeBle } from '../lib/bleRelay';
 import { refreshRoster } from '../lib/bleRescue';
+import { keepScreenOn } from '../lib/screenAwake';
 
 export default function BleRelayHost() {
   const { profile } = useSession();
@@ -22,6 +23,16 @@ export default function BleRelayHost() {
     });
     return () => { sub.remove(); stopBle(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid]);
+
+  // [BLE-AWAKE] The screen stays on by itself while an SOS needs this phone's Bluetooth. When that is, is
+  // decided in bleRelay.js (needsScreenOn). Checked on every change, and every 30 seconds for its time limits.
+  useEffect(() => {
+    if (!bleSupported() || !uid) return undefined;
+    const check = (s) => keepScreenOn('bluetooth-sos', s.awake);
+    const unsubscribe = subscribeBle(check);
+    const timer = setInterval(() => check(bleState()), 30000);
+    return () => { unsubscribe(); clearInterval(timer); keepScreenOn('bluetooth-sos', false); };
   }, [uid]);
 
   return null;

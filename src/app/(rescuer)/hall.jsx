@@ -18,7 +18,8 @@ import {
   rescuerHubFetch, getRescuerHubStatus, claimHallSos, giveBackHallSos, sendFieldUpdate, flushFieldUpdates,
   savedFieldUpdates, sendTeamPosition,
 } from '../../lib/localHub';
-import { watchCoords, distanceMeters, formatDistance } from '../../lib/location';
+import { watchCoords, distanceMeters, distanceText, formatDistance } from '../../lib/location';
+import { getDemoSpot } from '../../lib/sharedLocation';
 import { getOfflineMapInfo } from '../../services/tileDownloader';
 
 const TYPE = { FLOOD: '🌊 Flood', FIRE: '🔥 Fire', MEDICAL: '🩺 Medical', TRAPPED: '🧱 Trapped', OTHER: '🆘 Emergency' };
@@ -31,18 +32,18 @@ const ago = (ms) => {
   const min = Math.max(0, Math.round((Date.now() - ms) / 60000));
   return min < 1 ? 'just now' : min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} h ${min % 60} min ago`;
 };
-// Compass direction from a to b, e.g. "north-east".
-function direction(a, b) {
-  if (!a || !b || b.lat == null) return '';
-  const rad = (d) => (d * Math.PI) / 180;
-  const y = Math.sin(rad(b.lng - a.lng)) * Math.cos(rad(b.lat));
-  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lng - a.lng));
-  const deg = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-  return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(deg / 45) % 8];
-}
 const TEAM_NOW = { on_the_way: 'on the way', on_scene: 'with the resident', rescued: 'rescued them', brought: 'brought them to a center' };
 const GIVE_BACK_REASONS = ['Road blocked', 'Need a bigger boat', 'Too far for us', 'Another team is closer'];
 const needy = (p) => p.is_pregnant || (p.mobility && !/^(independent|normal|none|ambulatory)$/i.test(p.mobility)) || p.needs;
+// [CENTER-FULL] "Full, go next" with no internet. The hall laptop counts the free spaces and picks the nearest
+// open center with room for this group (centersNow and nearestCenter in the website's wifi-hub/server.mjs).
+const centerLine = (c) => {
+  if (c.arrived) return `🏫 Checked in at ${c.name}`;
+  const place = `${c.name} (${c.km} km)`;
+  if (c.full) return `🏫 Every open center is full. Nearest: ${place}`;
+  return `🏫 Nearest center${c.room ? ' with space' : ''}: ${place}${c.room ? `, ${c.room}` : ''}${c.skipped ? `\n${c.skipped}` : ''}`;
+};
+const hasRoom = (c, people) => c.free == null || c.free >= people;
 const needText = (p) => [p.is_pregnant ? 'pregnant' : '', p.mobility && !/^(independent|normal|none|ambulatory)$/i.test(p.mobility) ? String(p.mobility).replace(/_/g, ' ') : '', p.needs || '']
   .filter(Boolean).join(', ');
 
@@ -54,7 +55,8 @@ export default function HallSosScreen() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [gps, setGps] = useState(null);
+  const [realGps, setRealGps] = useState(null);
+  const gps = getDemoSpot() || realGps; // a demo location picked on the map wins, like everywhere else
   const [savedMap, setSavedMap] = useState(false);
   const [selected, setSelected] = useState(null);
   const [saved, setSaved] = useState([]);          // field updates saved on this phone, not sent yet
@@ -67,7 +69,7 @@ export default function HallSosScreen() {
   const gpsRef = useRef(null);
   gpsRef.current = gps;
 
-  useEffect(() => watchCoords(setGps), []);
+  useEffect(() => watchCoords(setRealGps), []);
   useEffect(() => { getOfflineMapInfo().then((info) => setSavedMap(Boolean(info))).catch(() => {}); }, []);
 
   const load = useCallback(async () => {
@@ -131,9 +133,16 @@ export default function HallSosScreen() {
     setBringFor(s);
     setBringCount(String(s.headcount || ((s.who?.household?.members?.length || 0) + 1)));
   };
-  const bring = (c) => {
+  const bring = (c, sure = false) => {
     const s = bringFor; const n = Math.round(Number(bringCount));
     if (!(n >= 1 && n <= 50)) return Alert.alert('How many people?', 'Type 1 to 50.');
+    if (!sure && !hasRoom(c, n)) { // [CENTER-FULL] ask, never refuse: they may already be at the door
+      return Alert.alert(c.full ? `${c.name} is full` : `${c.name} has only ${c.free} space${c.free === 1 ? '' : 's'} left`,
+        `Bring ${n} ${n === 1 ? 'person' : 'people'} there anyway?`, [
+          { text: 'Pick another', style: 'cancel' },
+          { text: 'Yes, bring them', onPress: () => bring(c, true) },
+        ]);
+    }
     setBringFor(null);
     update(s, 'brought', { center_id: c.center_id, center_name: c.name, headcount: n });
   };
@@ -144,14 +153,16 @@ export default function HallSosScreen() {
     sosActive: true, verificationStatus: 'UNVERIFIED', color: '#DC2626',
   })), [list]);
   const shelters = useMemo(() => (data?.centers || []).map((c) => ({
-    id: c.center_id, name: c.name, lat: c.lat, lng: c.lng, occupied: 0, capacity: c.capacity || 0,
+    id: c.center_id, name: c.name, lat: c.lat, lng: c.lng, occupied: c.occupied || 0, capacity: c.capacity || 0,
   })), [data]);
   const selectedPin = pins.find((p) => p.id === selected) || null;
+  // [CENTER-FULL] Centers with room for everyone first, nearest first; the full ones last.
+  const bringPeople = Math.round(Number(bringCount)) || 1;
   const bringCenters = useMemo(() => {
     const from = bringFor?.lat != null ? { lat: bringFor.lat, lng: bringFor.lng } : gps;
     return (data?.centers || []).map((c) => ({ ...c, m: distanceMeters(from, { lat: c.lat, lng: c.lng }) }))
-      .sort((a, b) => (a.m ?? 1e9) - (b.m ?? 1e9));
-  }, [bringFor, data, gps]);
+      .sort((a, b) => hasRoom(b, bringPeople) - hasRoom(a, bringPeople) || (a.m ?? 1e9) - (b.m ?? 1e9));
+  }, [bringFor, data, gps, bringPeople]);
   const savedFor = (id) => saved.filter((u) => u.report_id === id);
 
   // The team part of each card: Claim, or this team's next step, or which team has it.
@@ -235,7 +246,7 @@ export default function HallSosScreen() {
 
       {notAllowed ? (
         <View style={styles.center}>
-          <Text style={styles.bigText}>This phone is not connected to the hall.</Text>
+          <Text style={styles.centerTitle}>This phone is not connected to the hall.</Text>
           <Text style={styles.help}>
             {hub.status === 'pending' ? 'The hall has not pressed Allow yet. Ask the staff at the hall laptop.'
               : 'On the hall WiFi, open Profile, tap Find hall, then Connect to hall. The staff then press Allow on their laptop.'}
@@ -280,7 +291,7 @@ export default function HallSosScreen() {
               : hub.status === 'checking' || !data ? 'Asking the hall…' : 'No SOS waiting at the hall right now.'}</Text>}
             renderItem={({ item: s }) => {
               const who = s.who || {};
-              const meters = distanceMeters(gps, s.lat != null ? { lat: s.lat, lng: s.lng } : null);
+              const away = distanceText(gps, s, s.location_from === 'home'); // [BLE-DISTANCE]
               const members = who.household?.members || [];
               const isSel = selected === s.id;
               return (
@@ -297,10 +308,7 @@ export default function HallSosScreen() {
                     <Text style={styles.meta}>🚒 Website: {s.web.team}{s.web.ticket_status ? ` (${String(s.web.ticket_status).replace(/_/g, ' ')})` : ''}</Text>
                   ) : null}
                   {!who.found && <Text style={styles.warn}>⚠️ Not on the barangay list (number {s.contact})</Text>}
-                  {meters != null && (
-                    <Text style={styles.dist}>📍 {formatDistance(meters)} {direction(gps, s)} of you
-                      {s.location_from === 'home' ? ' (home pin, no GPS in the SOS)' : ''}</Text>
-                  )}
+                  {away ? <Text style={styles.dist}>{away}</Text> : null}
                   {s.location_from === 'none' && <Text style={styles.warn}>No location in the SOS and no home pin.</Text>}
                   {who.found && (
                     <Text style={styles.line}>
@@ -320,7 +328,7 @@ export default function HallSosScreen() {
                     <Text style={styles.small}>Household: {who.household?.name || '—'} • {members.length + 1} people{who.household?.floor_level ? ` • ${who.household.floor_level}` : ''}</Text>
                   )}
                   {s.hall?.text ? <Text style={styles.hall}>Hall: {s.hall.text} at {clock(s.hall.at_ms)}</Text> : null}
-                  {who.center ? <Text style={styles.small}>Nearest center: {who.center.name} ({who.center.km} km)</Text> : null}
+                  {who.center ? <Text style={styles.small}>{centerLine(who.center)}</Text> : null}
                   {teamBox(s)}
                   <View style={styles.actions}>
                     <TouchableOpacity style={styles.callBtn} onPress={() => Linking.openURL(`tel:${s.contact}`)}>
@@ -371,7 +379,7 @@ export default function HallSosScreen() {
         <KeyboardSafe style={styles.backdrop}>
           <View style={[styles.dialog, { maxHeight: '85%' }]}>
             <Text style={styles.dialogTitle}>Which center?</Text>
-            <Text style={styles.dialogSub}>They are checked in there, and the SOS is marked Rescued. Nearest first.</Text>
+            <Text style={styles.dialogSub}>They are checked in there, and the SOS is marked Rescued. Nearest with space first.</Text>
             <View style={styles.countRow}>
               <Text style={styles.optionText}>How many people</Text>
               <TextInput style={[styles.input, { width: 80, textAlign: 'center' }]} value={bringCount} onChangeText={setBringCount}
@@ -381,7 +389,9 @@ export default function HallSosScreen() {
               {bringCenters.map((c) => (
                 <TouchableOpacity key={c.center_id} style={[styles.option, { marginBottom: 6 }]} onPress={() => bring(c)}>
                   <Text style={styles.optionText}>🏫 {c.name}</Text>
-                  <Text style={styles.small}>{c.m != null ? `${formatDistance(c.m)} away` : ''}{c.capacity ? `${c.m != null ? ' • ' : ''}holds ${c.capacity}` : ''}</Text>
+                  <Text style={[styles.small, !hasRoom(c, bringPeople) && styles.fullText]}>
+                    {[c.m != null ? `${formatDistance(c.m)} away` : '', c.room ?? (c.capacity ? `holds ${c.capacity}` : '')].filter(Boolean).join(' • ')}
+                  </Text>
                 </TouchableOpacity>
               ))}
               {!bringCenters.length && <Text style={styles.small}>The hall has no evacuation centers saved. Ask the hall to press Download now while online.</Text>}
@@ -405,7 +415,7 @@ const styles = StyleSheet.create({
   refreshBtn: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
   refreshText: { fontSize: 11, fontWeight: '800', color: '#1E293B' },
   center: { flex: 1, padding: 24, justifyContent: 'center', gap: 10 },
-  bigText: { fontSize: 16, fontWeight: '900', color: '#0F172A', textAlign: 'center' },
+  centerTitle: { fontSize: 16, fontWeight: '900', color: '#0F172A', textAlign: 'center' },
   help: { fontSize: 13, color: '#475569', textAlign: 'center' },
   primary: { alignSelf: 'center', backgroundColor: '#1E3A8A', borderRadius: 8, paddingHorizontal: 18, paddingVertical: 10, marginTop: 6 },
   primaryText: { color: '#FFF', fontWeight: '800' },
@@ -425,6 +435,7 @@ const styles = StyleSheet.create({
   needBox: { backgroundColor: '#FEF2F2', borderRadius: 6, padding: 6 },
   need: { fontSize: 12, color: '#B91C1C', fontWeight: '800' },
   small: { fontSize: 11.5, color: '#64748B', fontWeight: '600' },
+  fullText: { color: '#B91C1C', fontWeight: '900' },
   hall: { fontSize: 12.5, color: '#1E3A8A', fontWeight: '900' },
   actions: { flexDirection: 'row', gap: 8, marginTop: 4 },
   callBtn: { backgroundColor: '#16A34A', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },

@@ -9,6 +9,9 @@
 //   [BLE-CANCEL]  resident cancels over Bluetooth; nearby phones drop the SOS
 //   [BLE-UPLOAD]  what happened offline goes to the website when a phone gets internet
 //   [BLE-NEARBY]  the list of SOS a rescuer phone heard (Nearby SOS screen)
+//   [BLE-AWAKE]   the screen stays on by itself while an SOS needs this phone's Bluetooth
+//   [BLE-RING]    remembers which SOS already rang the siren, so each rings once
+//   [BLE-FAST]    small savings: new messages go out first, repeats are skipped early
 //
 // When a resident has no internet and cannot reach the barangay hall WiFi, the SOS goes out
 // over Bluetooth Low Energy. Any nearby PriorityCare phone (with "Pass on nearby SOS" on in
@@ -47,7 +50,7 @@ import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import BleRelay from '../../modules/ble-relay';
 import { supabase } from './supabase';
-import { getHubUrl } from './localHub';
+import { isNoConnection, reachableHub } from './localHub';
 
 export const BLE_KEY = 'dcc98399d09ae1ce0280b2f4d9018bdb';
 export const BLE_TYPES = ['FLOOD', 'FIRE', 'MEDICAL', 'TRAPPED', 'OTHER'];
@@ -68,6 +71,9 @@ const MAX_HOPS = 3; // phones in a chain
 const ROTATE_MS = 1500; // how long each message is broadcast before the next one
 const DELIVER_EVERY_MS = 20000;
 const CANCEL_REPEAT_MS = 30 * 60000; // [BLE-CANCEL] a cancel is repeated for 30 minutes
+const SOS_MAX_MS = 6 * 3600000; // an SOS (or an accepted one) is dropped after 6 hours
+const AWAKE_AFTER_MS = 2 * 60000; // [BLE-AWAKE] screen time for the last message (cancelled, rescued, gave back)
+const SAME_PACKET_MS = 3000; // [BLE-FAST] the exact same message is looked at once every 3 seconds
 const RELAY_KEY = 'pc.ble.relayOn.v1';
 const CARRY_KEY = 'pc.ble.carry.v1';
 const OWN_KEY = 'pc.ble.own.v1';
@@ -186,14 +192,16 @@ const engine = {
   running: false, profile: null, relayOn: true, token: randomHex(4),
   outbound: new Map(), // key -> { a, b, until }
   carry: [], // [{ id, a, b, hops, got_ms, delivered, info, cancelled }]
-  own: null, // { id, a, b, info, started_ms, heard: [], delivered: null | 'hall' | 'internet', cancelled, cancel, rescuers }
+  own: null, // { id, a, b, info, started_ms, heard: [], delivered: null | 'hall' | 'internet', cancelled, cancel, rescuers, finished_ms }
   partial: new Map(), // id -> { a, b } while waiting for the other half
   infoSeen: new Map(), // id -> info packet heard before its SOS
   statusParts: new Map(), // id -> { as: [], bs: [] } status halves waiting for their partner
-  nearby: [], // [BLE-NEARBY] rescuer phones: [{ id, a, b, sos, info, rescuers: {uidHex: status}, cancel, heard_ms }]
+  nearby: [], // [BLE-NEARBY] rescuer phones: [{ id, a, b, sos, info, rescuers: {uidHex: status}, cancel, heard_ms, rang, web }]
   jobs: [], // [BLE-ACCEPT] rescuer phones: [{ id, rescuer_uid, accepted_s, code, steps: [...], lost_to, cancelled, done_ms }]
   cancelUploads: [], // [BLE-CANCEL] [{ a, id, at_ms, done }] cancels still to tell the website / hall
   rotateTimer: null, deliverTimer: null, rescanTimer: null, sub: null, rotateIndex: 0,
+  sendNext: [], // [BLE-FAST] keys of new messages, sent before the round continues
+  lastHeard: new Map(), // [BLE-FAST] message -> when it was last looked at
   listeners: new Set(), error: null,
 };
 const isRescuer = () => engine.profile?.role === 'rescuer';
@@ -204,7 +212,32 @@ export function winnerOf(rescuers) {
   return Object.values(rescuers || {}).filter((s) => s.code !== STATUS.GAVE_BACK)
     .sort((x, y) => x.acceptedS - y.acceptedS || (x.uidHex < y.uidHex ? -1 : 1))[0] || null;
 }
+// [BLE-RING] Rescued over Bluetooth: this SOS is over. No phone passes it on or brings it to the website as a
+// new SOS any more (it would ring the next rescuer). The rescuer's own phone brings the whole rescue.
+const isRescued = (x) => winnerOf(x?.rescuers)?.code === STATUS.RESCUED;
+function stopPassingOn(id) {
+  engine.outbound.delete(`sos:${id}`);
+  engine.outbound.delete(`info:${id}`);
+}
 const activeJob = () => engine.jobs.find((j) => !j.done_ms && !j.lost_to && !j.cancelled && [STATUS.ACCEPTED, STATUS.ON_SCENE].includes(j.code));
+// My own SOS is still open: not cancelled, and not closed by the website or the hall.
+const ownOpen = () => Boolean(engine.own && !engine.own.cancelled && !engine.own.finished_ms);
+
+// [BLE-AWAKE] Android turns the screen off after a minute or so, and Bluetooth stops with it. So the
+// screen stays on by itself (src/components/BleRelayHost.jsx) while an SOS needs this phone:
+//   resident: from pressing SOS until rescued, cancelled, or closed by the hall or the website
+//   rescuer:  while handling an accepted SOS (the Nearby SOS screen also keeps it on)
+// plus 2 minutes after the last message (cancelled, rescued, gave back), so nearby phones hear it.
+// Never longer than 6 hours. Nothing to press, no setting.
+function needsScreenOn() {
+  if (!engine.running) return false;
+  const now = Date.now();
+  const own = engine.own;
+  if (own?.cancel && now - own.cancel.at_ms < AWAKE_AFTER_MS) return true;
+  if (ownOpen() && now - own.started_ms < SOS_MAX_MS && !isRescued(own)) return true;
+  return isRescuer() && engine.jobs.some((j) => j.rescuer_uid === engine.profile?.uid && !j.lost_to && !j.cancelled
+    && (j.done_ms ? now - j.done_ms < AWAKE_AFTER_MS : now - j.accepted_s * 1000 < SOS_MAX_MS));
+}
 
 const snapshot = () => ({
   available: Boolean(BleRelay),
@@ -212,7 +245,8 @@ const snapshot = () => ({
   listening: engine.running && (engine.relayOn || isRescuer()),
   relayOn: engine.relayOn,
   carrying: engine.carry.filter((c) => !c.delivered && !c.cancelled).length,
-  own: engine.own && !engine.own.cancelled ? {
+  awake: needsScreenOn(), // [BLE-AWAKE]
+  own: ownOpen() ? {
     id: engine.own.id, heard: engine.own.heard.length, delivered: engine.own.delivered, started_ms: engine.own.started_ms,
     // [BLE-STATUS] the rescuer who holds it (first to accept), or null
     rescuer: (() => { const w = winnerOf(engine.own.rescuers); return w ? { name: w.name, code: w.code, accepted_ms: w.acceptedS * 1000 } : null; })(),
@@ -237,13 +271,28 @@ const saveNearby = () => AsyncStorage.setItem(NEARBY_KEY, JSON.stringify({ uid: 
 const saveJobs = () => AsyncStorage.setItem(JOBS_KEY, JSON.stringify(engine.jobs.slice(0, 20))).catch(() => {});
 const saveCancelUploads = () => AsyncStorage.setItem(CANCEL_UP_KEY, JSON.stringify(engine.cancelUploads.slice(0, 30))).catch(() => {});
 
-function broadcast(key, a, b, ms) { engine.outbound.set(key, { a, b: b || '', until: Date.now() + ms }); }
+// Puts a message in the round of things this phone repeats. [BLE-FAST] A new message is sent on the
+// very next turn instead of waiting for the whole round, so "accepted" shows up quickly.
+function broadcast(key, a, b, ms) {
+  const old = engine.outbound.get(key);
+  if (!old || old.a !== a || old.b !== (b || '')) engine.sendNext = [...engine.sendNext.filter((k) => k !== key), key];
+  engine.outbound.set(key, { a, b: b || '', until: Date.now() + ms });
+}
 
 // Signing out: forget the Nearby SOS list (it has names). Jobs not uploaded yet stay, tied to the rescuer.
 export async function forgetBleNearby() {
   engine.nearby = [];
   await AsyncStorage.removeItem(NEARBY_KEY).catch(() => {});
   notify();
+}
+
+// [BLE-RING] Notes on a Nearby SOS: { rang: true } = the siren rang for it, { web: '...' } = the same
+// SOS on the website (src/components/SosAlarm.jsx uses both so one SOS never rings twice).
+export function markNearby(ids, note) {
+  const items = engine.nearby.filter((n) => ids.includes(n.id));
+  if (!items.length) return;
+  items.forEach((n) => Object.assign(n, note));
+  saveNearby();
 }
 
 // ---------- permissions and the switch ----------
@@ -310,8 +359,14 @@ const knows = (id) => engine.carry.some((c) => c.id === id) || engine.nearby.som
 
 function onPacket({ a, b }) {
   if (!a || a.length < 14) return;
-  const head = parseHead(a);
   const now = Date.now();
+  // [BLE-FAST] Android reports the same message about 10 times a second. Look at it once every
+  // 3 seconds: the rest are skipped here, before any unscrambling.
+  const same = `${a}|${b || ''}`;
+  if (now - (engine.lastHeard.get(same) || 0) < SAME_PACKET_MS) return;
+  if (engine.lastHeard.size > 300) engine.lastHeard.clear();
+  engine.lastHeard.set(same, now);
+  const head = parseHead(a);
   const own = engine.own && !engine.own.cancelled && engine.own.id === head.id ? engine.own : null;
   const carried = engine.carry.find((c) => c.id === head.id);
 
@@ -340,7 +395,9 @@ function onPacket({ a, b }) {
   if (head.kind === KIND.CANCEL) { onCancel(a, head, carried); return; }
 
   // Rescuer phones always listen for SOS (for the Nearby SOS list), even with "Pass on" off.
-  if (head.kind !== KIND.SOS || own || !(engine.relayOn || isRescuer())) return;
+  if (head.kind !== KIND.SOS || !(engine.relayOn || isRescuer())) return;
+  // My own SOS passed back to me, or one this phone already knows is cancelled: never carry it.
+  if (engine.own?.id === head.id || engine.cancelUploads.some((u) => u.id === head.id)) return;
   if (carried || engine.nearby.some((n) => n.id === head.id && n.sos)) return; // already have it
   if (engine.nearby.some((n) => n.id === head.id && n.cancel)) return; // cancelled before it reached this phone
   if (engine.carry.some((c) => c.id === head.id && c.cancelled)) return;
@@ -443,6 +500,7 @@ function onStatus(st) {
   if (carried) saveCarry();
   // Pass it on toward the resident (or toward other rescuers) for 30 minutes.
   if (carried || n) relayOnward(`status:${st.id}:${st.uidHex}`, st.a, st.b, st.hops, CANCEL_REPEAT_MS);
+  if (isRescued(own) || isRescued(n) || isRescued(carried)) stopPassingOn(st.id);
   checkLostJob(st.id);
   notify();
 }
@@ -508,7 +566,10 @@ function rotate() {
   for (const [k, v] of engine.outbound) if (v.until < now) engine.outbound.delete(k);
   const list = [...engine.outbound.values()];
   if (!list.length) { try { BleRelay.stopAdvertise(); } catch { /* ignore */ } return; }
-  const next = list[engine.rotateIndex++ % list.length];
+  // [BLE-FAST] New messages first, then the round goes on.
+  let next = null;
+  while (!next && engine.sendNext.length) next = engine.outbound.get(engine.sendNext.shift()) || null;
+  if (!next) next = list[engine.rotateIndex++ % list.length];
   try {
     if (!BleRelay.advertise(next.a, next.b)) engine.error = BleRelay.state()?.error || 'Could not broadcast over Bluetooth.';
   } catch (e) { engine.error = e.message; }
@@ -525,94 +586,99 @@ async function withTimeout(promise, ms, what) {
 // The copy to deliver: a caught SOS counts this phone as one more hop.
 const deliverA = (item) => (item.hops != null ? withHops(item.a, item.hops) : item.a);
 
-async function deliverToHub(item) {
-  const url = await getHubUrl();
-  if (!url) return false;
+// One message to the hall laptop. true = the hall has it.
+async function tellHall(url, path, body) {
   try {
-    const res = await withTimeout(fetch(`${url}/api/ble-sos`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ a: deliverA(item), b: item.b, relay_uid: engine.profile?.uid || null }),
+    const res = await withTimeout(fetch(`${url}${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     }), 4000, 'hub');
     return res.ok;
   } catch { return false; }
 }
-async function deliverToInternet(item) {
+// One database call: { data }, { error }, or { offline: true } when it never reached the server.
+async function tellWebsite(name, args, ms = 8000) {
   try {
-    const { data, error } = await withTimeout(supabase.rpc('relay_ble_sos', { p_a: deliverA(item), p_b: item.b }), 8000, 'server');
-    // 'cancelled': the resident cancelled it first, so the website never shows it. Done either way.
-    return !error && ['created', 'already_active', 'cancelled'].includes(data?.result);
-  } catch { return false; }
+    const { data, error } = await withTimeout(supabase.rpc(name, args), ms, 'server');
+    if (!error) return { data };
+    return isNoConnection(error) ? { offline: true } : { error };
+  } catch (e) { return isNoConnection(e) ? { offline: true } : { error: e }; }
 }
 
-// [BLE-CANCEL] Tell the hall and the website. The website part is what counts as done: the SOS
-// may have reached the website through another phone.
-async function uploadCancels() {
-  let changed = false;
-  for (const u of engine.cancelUploads.filter((x) => !x.done && Date.now() - x.at_ms < 6 * 3600000)) {
-    if (!u.hub) {
-      const url = await getHubUrl();
-      if (url) {
-        try {
-          const res = await withTimeout(fetch(`${url}/api/ble-cancel`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: u.a }),
-          }), 4000, 'hub');
-          if (res.ok) { u.hub = true; changed = true; }
-        } catch { /* not on the hall WiFi */ }
-      }
-    }
-    try {
-      const { data, error } = await withTimeout(supabase.rpc('relay_ble_cancel', { p_a: u.a }), 8000, 'server');
-      if (!error && data?.ok) { u.done = true; u.result = data.result; changed = true; }
-    } catch { /* no internet yet */ }
-  }
-  if (changed) saveCancelUploads();
+function markDelivered(item, where) {
+  item.delivered = where;
+  engine.outbound.delete(`sos:${item.id}`);
+  broadcast(`done:${item.id}`, byteHex(KIND.DELIVERED * 16) + item.id + (where === 'internet' ? '02' : '01'), '', 600000);
 }
 
-// [BLE-UPLOAD] Rescuer phone: what was done over Bluetooth becomes a real ticket on the website
-// (database: ble_rescuer_sync). Steps are sent with their real times; the database counts each
-// step once (step id), and if the website was already handling the SOS it only adds them to History.
-async function uploadJobs() {
-  if (!isRescuer()) return;
-  let changed = false;
-  for (const job of engine.jobs) {
-    if (job.rescuer_uid !== engine.profile?.uid) continue;
-    const todo = job.steps.filter((s) => !s.result);
-    if (!todo.length || !job.a || !job.b) continue;
-    try {
-      const { data, error } = await withTimeout(supabase.rpc('ble_rescuer_sync', {
-        p_a: job.a, p_b: job.b, p_steps: todo.map((s) => ({ id: s.id, kind: s.kind, at_ms: s.at_ms })),
-      }), 10000, 'server');
-      if (error) continue;
-      for (const r of data?.results || []) {
-        const s = job.steps.find((x) => x.id === r.id);
-        if (s) { s.result = r.result; s.reason = r.reason || null; changed = true; }
-      }
-      job.ticket_id = (data?.results || []).find((r) => r.ticket_id)?.ticket_id || job.ticket_id || null;
-    } catch { /* no internet yet */ }
-  }
-  if (changed) { saveJobs(); notify(); }
-}
-
+// [BLE-UPLOAD] Brings what this phone holds to the hall laptop and the website: SOS it carries (or its
+// own), cancels, and what a rescuer did. Runs every 20 seconds and right after something new.
+// [BLE-FAST] The hall is looked for once per round, and the first "no connection" ends the internet
+// part, so a phone with no signal does not wait 8 seconds for every SOS it carries.
 let delivering = false;
+let deliverAgain = false;
 async function deliverAll() {
-  if (delivering || !engine.running) return;
+  if (!engine.running) return;
+  if (delivering) { deliverAgain = true; return; }
   delivering = true;
   try {
-    const todo = [...engine.carry.filter((c) => !c.delivered && !c.cancelled && Date.now() - c.got_ms < 6 * 3600000)];
-    if (engine.own && !engine.own.cancelled && !engine.own.delivered) todo.push(engine.own);
-    for (const item of todo) {
-      let where = null;
-      if (await deliverToHub(item)) where = 'hall';
-      else if (await deliverToInternet(item)) where = 'internet';
-      if (!where) continue;
-      item.delivered = where;
-      engine.outbound.delete(`sos:${item.id}`);
-      broadcast(`done:${item.id}`, byteHex(KIND.DELIVERED * 16) + item.id + (where === 'internet' ? '02' : '01'), '', 600000);
+    const now = Date.now();
+    const sos = engine.carry.filter((c) => !c.delivered && !c.cancelled && !isRescued(c) && now - c.got_ms < SOS_MAX_MS);
+    if (ownOpen() && !engine.own.delivered && !isRescued(engine.own)) sos.push(engine.own);
+    const cancels = engine.cancelUploads.filter((u) => !u.done && now - u.at_ms < SOS_MAX_MS);
+    const jobs = isRescuer() ? engine.jobs.filter((j) => j.rescuer_uid === engine.profile?.uid && j.a && j.b && j.steps.some((x) => !x.result)) : [];
+    if (!sos.length && !cancels.length && !jobs.length) return;
+    let changed = false;
+
+    // 1. The hall laptop, when this phone is on its WiFi.
+    const hall = sos.length || cancels.some((u) => !u.hub) ? await reachableHub() : null;
+    if (hall) {
+      for (const item of sos) {
+        if (item.cancelled) continue;
+        if (await tellHall(hall, '/api/ble-sos', { a: deliverA(item), b: item.b, relay_uid: engine.profile?.uid || null })) { markDelivered(item, 'hall'); changed = true; }
+      }
+      // [BLE-CANCEL]
+      for (const u of cancels) if (!u.hub && await tellHall(hall, '/api/ble-cancel', { a: u.a })) { u.hub = true; changed = true; }
     }
-    await uploadCancels();
-    await uploadJobs();
-    saveCarry(); saveOwn(); notify();
-  } finally { delivering = false; }
+
+    // 2. The website, when there is internet. Rescuer steps go first: they bring their SOS with them
+    // (database: ble_rescuer_sync), so an SOS already rescued never shows up there as a new one.
+    let online = true;
+    for (const job of jobs) {
+      if (!online) break;
+      const r = await tellWebsite('ble_rescuer_sync', {
+        p_a: job.a, p_b: job.b, p_steps: job.steps.filter((x) => !x.result).map((x) => ({ id: x.id, kind: x.kind, at_ms: x.at_ms })),
+      }, 10000);
+      if (r.offline) online = false;
+      const results = r.data?.results || [];
+      for (const got of results) {
+        const step = job.steps.find((x) => x.id === got.id);
+        if (step) { step.result = got.result; step.reason = got.reason || null; changed = true; }
+      }
+      job.ticket_id = results.find((x) => x.ticket_id)?.ticket_id || job.ticket_id || null;
+      // [BLE-RING] Rescued and on the website: the next SOS from this resident is a new one and rings.
+      if (results.length && job.code === STATUS.RESCUED && !engine.nearby.find((n) => n.id === job.id)?.web) markNearby([job.id], { web: 'closed' });
+    }
+    for (const item of sos) {
+      if (!online) break;
+      if (item.delivered || item.cancelled) continue;
+      const r = await tellWebsite('relay_ble_sos', { p_a: deliverA(item), p_b: item.b });
+      if (r.offline) online = false;
+      // 'cancelled': the resident cancelled it first, so the website never shows it. Done either way.
+      else if (['created', 'already_active', 'cancelled'].includes(r.data?.result)) { markDelivered(item, 'internet'); changed = true; }
+    }
+    // [BLE-CANCEL] The website part is what counts as done: the SOS may have reached the website
+    // through another phone.
+    for (const u of cancels) {
+      if (!online) break;
+      const r = await tellWebsite('relay_ble_cancel', { p_a: u.a });
+      if (r.offline) online = false;
+      else if (r.data?.ok) { u.done = true; u.result = r.data.result; changed = true; }
+    }
+    if (changed) { saveCarry(); saveOwn(); saveCancelUploads(); saveJobs(); notify(); }
+  } finally {
+    delivering = false;
+    if (deliverAgain) { deliverAgain = false; setTimeout(deliverAll, 300); }
+  }
 }
 
 // ---------- start and stop (BleRelayHost calls these) ----------
@@ -629,23 +695,24 @@ export async function startBle(profile) {
   engine.cancelUploads = await readJson(CANCEL_UP_KEY, []);
   const savedNearby = await readJson(NEARBY_KEY, null);
   engine.nearby = savedNearby?.uid === profile?.uid ? (savedNearby.list || []).filter((n) => Date.now() - n.heard_ms < 6 * 3600000) : [];
-  if (engine.own && (engine.own.uid !== profile?.uid || Date.now() - engine.own.started_ms > 6 * 3600000)) engine.own = null;
-  const ownActive = engine.own && !engine.own.cancelled && !engine.own.delivered;
+  if (engine.own && (engine.own.uid !== profile?.uid || Date.now() - engine.own.started_ms > SOS_MAX_MS)) engine.own = null;
   const ownCancelLive = engine.own?.cancel && Date.now() - engine.own.cancel.at_ms < CANCEL_REPEAT_MS;
   const jobLive = isRescuer() && engine.jobs.some((j) => j.rescuer_uid === profile?.uid && Date.now() - (j.done_ms || Date.now()) < CANCEL_REPEAT_MS);
-  // Rescuers always listen (Nearby SOS). Others only when passing on is on or their own SOS needs it.
-  if (!engine.relayOn && !ownActive && !ownCancelLive && !isRescuer()) { notify(); return; }
+  // Rescuers always listen (Nearby SOS). Others only when passing on is on or their own SOS needs it:
+  // an open SOS keeps listening after the hall has it, because "Rescuer accepted" may come over Bluetooth.
+  if (!engine.relayOn && !ownOpen() && !ownCancelLive && !isRescuer()) { notify(); return; }
   if (!(await hasBlePermissions())) { engine.error = 'NEEDS_PERMISSION'; notify(); return; }
   if (!BleRelay.state()?.enabled) { engine.error = 'Bluetooth is off.'; notify(); return; }
   engine.error = null;
   engine.running = true;
   // Pick up what was being broadcast before the app closed.
-  if (ownActive) {
-    broadcast(`sos:${engine.own.id}`, engine.own.a, engine.own.b, 6 * 3600000);
-    if (engine.own.info) broadcast(`info:${engine.own.id}`, engine.own.info, '', 6 * 3600000);
+  if (ownOpen() && !engine.own.delivered && !isRescued(engine.own)) {
+    broadcast(`sos:${engine.own.id}`, engine.own.a, engine.own.b, SOS_MAX_MS);
+    if (engine.own.info) broadcast(`info:${engine.own.id}`, engine.own.info, '', SOS_MAX_MS);
   }
   if (ownCancelLive) broadcast(`cancel:${engine.own.id}`, engine.own.cancel.a, '', CANCEL_REPEAT_MS - (Date.now() - engine.own.cancel.at_ms));
-  for (const c of engine.carry) if (!c.delivered && !c.cancelled && c.hops < MAX_HOPS && Date.now() - c.got_ms < 3600000) {
+  const over = (c) => c.delivered || c.cancelled || isRescued(c) || isRescued(engine.nearby.find((n) => n.id === c.id));
+  for (const c of engine.carry) if (!over(c) && c.hops < MAX_HOPS && Date.now() - c.got_ms < 3600000) {
     broadcast(`sos:${c.id}`, withHops(c.a, c.hops), c.b, 3600000 - (Date.now() - c.got_ms));
     if (c.info) broadcast(`info:${c.id}`, withHops(c.info, c.hops), '', 3600000 - (Date.now() - c.got_ms));
   }
@@ -666,6 +733,7 @@ export function stopBle() {
   engine.running = false;
   clearInterval(engine.rotateTimer); clearInterval(engine.deliverTimer); clearInterval(engine.rescanTimer);
   engine.sub?.remove(); engine.sub = null;
+  engine.lastHeard.clear();
   try { BleRelay.stopScan(); BleRelay.stopAdvertise(); } catch { /* ignore */ }
   notify();
 }
@@ -714,7 +782,7 @@ export async function sendSosOverBle({ profile, type, coords, headcount, needs =
 // (nearby phones pass it on and drop the SOS), and tell the hall / website once reachable, so the
 // SOS never shows up there later. reason = 'self_evacuated' | 'threat_receded' | 'accidental'.
 export async function cancelOwnBleSos(reason = 'accidental') {
-  if (!engine.own) return;
+  if (!engine.own || engine.own.cancelled) return;
   const id = engine.own.id;
   const a = makeCancelPacket({ id, reason, atS: nowS() });
   engine.own.cancelled = true;
@@ -728,12 +796,24 @@ export async function cancelOwnBleSos(reason = 'accidental') {
   notify();
 }
 
+// [BLE-AWAKE] A rescuer over Bluetooth, the hall or the website closed this SOS (rescued, or ended by staff):
+// stop sending it and let the screen turn off again. since = when the website's SOS was made (an older one is not this SOS).
+export function finishOwnBleSos(since = null) {
+  if (!ownOpen()) return;
+  if (since && new Date(since).getTime() < engine.own.started_ms - 120000) return;
+  engine.own.finished_ms = Date.now();
+  engine.outbound.delete(`sos:${engine.own.id}`);
+  engine.outbound.delete(`info:${engine.own.id}`);
+  saveOwn();
+  notify();
+}
+
 // ---------- the rescuer's side ----------
 // [BLE-STATUS] Keep broadcasting this rescuer's status for the SOS: while working on it, and 30
 // minutes after it ends (so the resident hears "rescued" / "gave back").
 function broadcastJob(job) {
   if (job.lost_to || job.cancelled) return;
-  const left = job.done_ms ? CANCEL_REPEAT_MS - (Date.now() - job.done_ms) : 6 * 3600000;
+  const left = job.done_ms ? CANCEL_REPEAT_MS - (Date.now() - job.done_ms) : SOS_MAX_MS;
   if (left <= 0) return;
   const p = makeStatusPackets({ id: job.id, rescuerUid: job.rescuer_uid, code: job.code, acceptedS: job.accepted_s, name: job.name });
   broadcast(`mystatus:${job.id}`, p.a, p.b, left);
@@ -787,6 +867,7 @@ export async function updateBleJob(kind) {
   await saveJobs();
   recordMine(job);
   broadcastJob(job);
+  if (code === STATUS.RESCUED) stopPassingOn(job.id);
   notify();
   setTimeout(deliverAll, 500);
   return job;

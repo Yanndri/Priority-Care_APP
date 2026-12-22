@@ -1,8 +1,10 @@
-// Rescuer side of Bluetooth SOS (Dec 2026): the saved resident list and the queue.
+// Rescuer side of Bluetooth SOS (Dec 2026): the saved resident list, the queue, and what rings the siren.
 //
 // ===== Ctrl+F guide (full list: docs/BLUETOOTH_RESCUER.md) =====
 //   [BLE-ROSTER]  the town's resident list saved on the rescuer phone (for names and needs offline)
 //   [BLE-QUEUE]   the order of the Nearby SOS list: most urgent first, then who sent first
+//   [BLE-RING]    which SOS ring the siren on this phone, each one once
+//   [BLE-DISTANCE] where the resident is, for "120 m north-east of you"
 //
 // The Bluetooth messages themselves (SOS, info, accept, cancel) are in src/lib/bleRelay.js.
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -84,6 +86,14 @@ export async function wipeRoster() {
   await AsyncStorage.removeItem(ROSTER_KEY).catch(() => {});
 }
 
+// [BLE-DISTANCE] Where the resident is: the GPS inside the SOS, or their home pin from the saved list
+// when the SOS had no GPS (sent as 0, 0). null when neither is known.
+export function sosPlace(sos, resident) {
+  if (sos.lat || sos.lng) return { lat: sos.lat, lng: sos.lng, fromHome: false };
+  if (resident?.lat != null && resident?.lng != null) return { lat: Number(resident.lat), lng: Number(resident.lng), fromHome: true };
+  return null;
+}
+
 // [BLE-QUEUE] Turns what the rescuer phone heard into the Nearby SOS list.
 // Each row: who (saved list first, else the short Bluetooth info), urgency, and its state.
 // Order: open SOS by VPI (highest first), ties by who sent first; then taken by others; then closed.
@@ -104,9 +114,34 @@ export function buildQueue(nearby = [], roster, myJob, myUid) {
       onList: Boolean(r),
       needs: r ? null : needsText(n.info?.needs),
       size: n.sos.headcount || n.info?.size || 1,
+      place: sosPlace(n.sos, r),
       sent_ms: n.sent_ms || n.heard_ms,
     };
   });
   const group = { mine: 0, open: 1, taken: 2, rescued: 3, cancelled: 4 };
   return rows.sort((x, y) => group[x.state] - group[y.state] || y.vpi - x.vpi || x.sent_ms - y.sent_ms);
+}
+
+// [BLE-RING] Rows of the queue that must ring the siren now: still open, first heard in the last 10
+// minutes, and not rung before. src/components/SosAlarm.jsx rings them and marks them (rang: true).
+const RING_FRESH_MS = 10 * 60000;
+export const rowsToRing = (rows) =>
+  rows.filter((q) => q.state === 'open' && !q.n.rang && Date.now() - q.n.heard_ms < RING_FRESH_MS);
+
+// [BLE-RING] When a phone brings a Bluetooth SOS to the website, it shows up there as a new SOS and would
+// ring again. This finds the Bluetooth SOS it came from, so one SOS never rings twice: the same place,
+// emergency and number of people (for a ticket: the same resident). Each Bluetooth SOS stands for one
+// website SOS (n.web) and only for 30 minutes, so a new SOS from the same resident always rings.
+// web = one entry of sosItems() in SosAlarm.jsx.
+const TWIN_MS = 30 * 60000;
+export function bleTwin(web, nearby = [], roster) {
+  return nearby.find((n) => {
+    if (!n.sos || n.cancel) return false;
+    if (n.web) return n.web === web.sameAs;
+    if (Date.now() - n.heard_ms > TWIN_MS) return false;
+    if (web.uid) return web.uid === n.sos.uid;
+    const place = sosPlace(n.sos, roster?.byUid?.[n.sos.uid]);
+    return Boolean(place) && web.type === n.sos.type && web.headcount === n.sos.headcount
+      && Math.abs(web.lat - place.lat) < 0.00001 && Math.abs(web.lng - place.lng) < 0.00001;
+  }) || null;
 }

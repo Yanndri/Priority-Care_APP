@@ -10,6 +10,8 @@
 // if that doesn't answer it asks every address on the phone's own WiFi (for example
 // 192.168.1.1 to 192.168.1.254) "are you a PriorityCare hub?" on port 8787. The first hub that
 // answers is remembered, so the next SOS goes straight there. Nobody has to type an IP address.
+// When a whole WiFi has no hub, it is not searched again for a minute (it saves battery), except for
+// something a person pressed: an SOS, a cancel, Find hall and Connect to hall always search.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Network from 'expo-network';
 
@@ -87,10 +89,13 @@ async function scanNet(net) {
 
 let lastGood = null; // { url, at } in memory, so a burst of calls doesn't ping again
 let searching = null; // one search at a time
-let lastMissAt = 0; // after a search finds nothing, wait a bit before searching again
+let searchNow = false; // someone pressed something: search even right after a miss
+let lastMiss = { nets: null, at: 0 }; // the WiFi that had no hub, and when
+const MISS_WAIT_MS = 60000;
 
 // Finds the hub now. Returns its address, or null when no hub answers on this WiFi.
 export async function findHub({ force = false } = {}) {
+  if (force) searchNow = true;
   if (searching) return searching;
   searching = (async () => {
     const typed = await getTypedHubUrl();
@@ -99,12 +104,13 @@ export async function findHub({ force = false } = {}) {
     const answers = await Promise.all(known.map((u) => isHub(u, 1500)));
     const knownHit = known.find((u, i) => answers[i]);
     if (knownHit) return knownHit;
-    if (!force && Date.now() - lastMissAt < 20000) return null;
-    for (const net of await netsToSearch()) {
+    const nets = await netsToSearch();
+    if (!searchNow && lastMiss.nets === nets.join() && Date.now() - lastMiss.at < MISS_WAIT_MS) return null;
+    for (const net of nets) {
       const hit = await scanNet(net);
       if (hit) return hit;
     }
-    lastMissAt = Date.now();
+    lastMiss = { nets: nets.join(), at: Date.now() };
     return null;
   })();
   try {
@@ -116,15 +122,21 @@ export async function findHub({ force = false } = {}) {
     return url;
   } finally {
     searching = null;
+    searchNow = false;
   }
 }
 
-// The hub address to use. Checked at most every 30 seconds; when the hub doesn't answer there,
-// the phone looks for it on the WiFi. Falls back to the last known address so callers can still
-// show "Could not reach the barangay WiFi hub" when there is no hub at all.
-export async function getHubUrl() {
+// The hub that answers right now, or null. Checked at most every 30 seconds; when the hub doesn't
+// answer at its last address, the phone looks for it on the WiFi.
+export async function reachableHub(options) {
   if (lastGood && Date.now() - lastGood.at < 30000) return lastGood.url;
-  const url = await findHub();
+  return findHub(options);
+}
+
+// The hub address to use. Falls back to the last known address so callers can still show
+// "Could not reach the barangay WiFi hub" when there is no hub at all.
+export async function getHubUrl(options) {
+  const url = await reachableHub(options);
   if (url) return url;
   const typed = await getTypedHubUrl();
   const found = await AsyncStorage.getItem(FOUND_KEY).catch(() => null);
@@ -161,7 +173,7 @@ const reportId = () => `app-${Date.now().toString(36)}-${Math.random().toString(
 
 // profile: the signed-in resident from useSession(). Throws if no hub is set or it can't be reached.
 export async function sendSosToHub({ profile, type, coords, note, headcount, withMembers }) {
-  const url = await getHubUrl();
+  const url = await getHubUrl({ force: true });
   if (!url) throw new Error('No barangay WiFi hub is set up on this phone.');
   if (!profile?.uid || !profile?.contact_no) throw new Error('Your account details are not loaded yet.');
   const report = {
@@ -191,15 +203,16 @@ export async function sendSosToHub({ profile, type, coords, note, headcount, wit
 const RESCUER_KEY = 'pc.localHub.rescuer.v1';
 
 async function readRescuerToken(uid) {
-  const url = await getHubUrl();
   const saved = JSON.parse((await AsyncStorage.getItem(RESCUER_KEY).catch(() => null)) || 'null');
+  // Never connected to a hall: answer without searching the WiFi for one.
+  if (!saved || saved.uid !== uid) return { url: null, token: null };
   // The token belongs to the hub, not to its address, so it keeps working when the hub's IP changes.
-  return saved && saved.uid === uid ? { url, token: saved.token } : { url, token: null };
+  return { url: await getHubUrl(), token: saved.token };
 }
 
 // profile: the signed-in rescuer. Returns the hub's answer: { status: 'pending', name, team, ... }.
 export async function connectRescuerToHub({ profile, device }) {
-  const url = await getHubUrl();
+  const url = await getHubUrl({ force: true });
   if (!url) throw new Error('Could not find the hall hub. Are you on the barangay hall WiFi?');
   if (!profile?.uid) throw new Error('Your account details are not loaded yet.');
   const data = await hubFetch(`${url}/api/rescuer/connect`, {
@@ -254,7 +267,7 @@ export const noteWithoutHub = (note) =>
 // reason: 'self_evacuated' | 'threat_receded' | 'accidental'. alertId: the SOS as the website knows it;
 // sosId: the report id of an SOS that went through the hub. Throws if the hub can't be reached.
 export async function sendCancelToHub({ profile, reason, alertId, sosId }) {
-  const url = await getHubUrl();
+  const url = await getHubUrl({ force: true });
   if (!url) throw new Error('No barangay WiFi hub is set up on this phone.');
   if (!profile?.uid || !profile?.contact_no) throw new Error('Your account details are not loaded yet.');
   return hubFetch(`${url}/api/cancel`, {

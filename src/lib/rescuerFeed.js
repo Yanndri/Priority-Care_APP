@@ -146,6 +146,13 @@ function fromAlert(a, barangayNames) {
   };
 }
 
+// The list of barangays almost never changes, but the feed reloads every 20 seconds: keep it for 10 minutes.
+let savedBarangays = { at: 0, list: [] };
+async function barangayList() {
+  if (!savedBarangays.list.length || Date.now() - savedBarangays.at > 600000) savedBarangays = { at: Date.now(), list: (await listBarangays()) || [] };
+  return savedBarangays.list;
+}
+
 const FEED_CACHE_KEY = 'pc.rescuerFeed.v1';
 
 async function readCachedFeed() {
@@ -200,11 +207,14 @@ export function useRescuerFeed({ pollMs = 20000 } = {}) {
 
   const reload = useCallback(async () => {
     try {
-      const [feed, barangays] = await Promise.all([getRescuerFeed(), listBarangays()]);
-      const reporters = await getHazardReporters((feed.hazards || []).map((h) => h.hazard_id));
-      const unverifiedUids = await getUnverifiedResidents((feed.tickets || []).map((t) => t.resident?.uid));
-      const sosWith = await getTicketSosMembers((feed.tickets || []).map((t) => t.ticket_id));
-      feed.tickets = (feed.tickets || []).map((t) => ({ ...t, sos_with: sosWith[t.ticket_id] || null }));
+      const [shared, barangays] = await Promise.all([getRescuerFeed(), barangayList()]);
+      // Three small lookups at the same time, so the list shows sooner on a slow signal.
+      const [reporters, unverifiedUids, sosWith] = await Promise.all([
+        getHazardReporters((shared.hazards || []).map((h) => h.hazard_id)),
+        getUnverifiedResidents((shared.tickets || []).map((t) => t.resident?.uid)),
+        getTicketSosMembers((shared.tickets || []).map((t) => t.ticket_id)),
+      ]);
+      const feed = { ...shared, tickets: (shared.tickets || []).map((t) => ({ ...t, sos_with: sosWith[t.ticket_id] || null })) };
       const savedAt = new Date().toISOString();
       setState(buildState(feed, barangays, reporters, savedAt, false, unverifiedUids));
       // Keep a copy on the phone so the queue, resident details and hazards survive closing

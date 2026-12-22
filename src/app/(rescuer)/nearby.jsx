@@ -7,16 +7,22 @@
 //   [BLE-STATUS]  On scene / Rescued / Give back buttons
 //   [BLE-ROSTER]  names and needs come from the town list saved on this phone
 //   [BLE-UPLOAD]  the footer says whether the steps reached the website yet
+//   [BLE-DISTANCE] "120 m north-east of you" (src/lib/location.js distanceText)
+//   [BLE-AWAKE]   the screen stays on while this list is open
+//   [BLE-RING]    the siren for a new SOS is in src/components/SosAlarm.jsx
 //
 // Works with no internet and no hall WiFi: the rescuer hears SOS from resident phones (directly or
 // passed on by up to 3 phones), accepts one, and the resident's phone shows who is coming.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, Alert, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useSession } from '../../components/SessionProvider';
 import { subscribeBle, acceptBleSos, updateBleJob, allowBle, bleSupported, STATUS } from '../../lib/bleRelay';
 import { loadRoster, refreshRoster, buildQueue } from '../../lib/bleRescue';
+import { distanceText, watchCoords } from '../../lib/location';
+import { getDemoSpot } from '../../lib/sharedLocation';
+import { keepScreenOn } from '../../lib/screenAwake';
 import { getVPITheme } from '../../utils/vpi';
 import { EMERGENCY_TYPES } from '../../constants/options';
 
@@ -35,6 +41,7 @@ export default function NearbySosScreen() {
   const [ble, setBle] = useState(null);
   const [roster, setRoster] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [realGps, setRealGps] = useState(null);
   const told = useRef(new Set()); // jobs we already showed a "lost" / "cancelled" box for
 
   // [BLE-ROSTER] Saved town list: show it at once, refresh it when there is internet.
@@ -46,6 +53,18 @@ export default function NearbySosScreen() {
   }, [profile?.uid]);
 
   useEffect(() => subscribeBle(setBle), []);
+
+  // [BLE-DISTANCE] Follow this phone's own GPS while the screen is open. A demo location picked on the
+  // map wins, like everywhere else in the app.
+  useFocusEffect(useCallback(() => watchCoords(setRealGps), []));
+  const me = getDemoSpot() || realGps;
+
+  // [BLE-AWAKE] Bluetooth stops when the screen turns off, so it stays on while this list is open.
+  const listening = Boolean(ble?.listening);
+  useFocusEffect(useCallback(() => {
+    keepScreenOn('nearby-sos', listening);
+    return () => keepScreenOn('nearby-sos', false);
+  }, [listening]));
 
   // [BLE-ACCEPT] Tell the rescuer once when another rescuer was first, or the resident cancelled.
   useEffect(() => {
@@ -79,7 +98,7 @@ export default function NearbySosScreen() {
   const status = !bleSupported() ? 'This phone cannot use Bluetooth SOS (Android app only).'
     : ble?.error === 'NEEDS_PERMISSION' ? 'Bluetooth permission needed.'
     : ble?.error ? `Bluetooth: ${ble.error}`
-    : ble?.listening ? '🟢 Listening for SOS over Bluetooth'
+    : listening ? '🟢 Listening for SOS over Bluetooth • screen stays on'
     : 'Bluetooth is starting…';
 
   return (
@@ -106,7 +125,7 @@ export default function NearbySosScreen() {
         <View style={styles.jobCard}>
           <Text style={styles.jobLabel}>YOUR SOS • accepted {clock(job.accepted_s * 1000)}</Text>
           <Text style={styles.jobName}>{jobRow.name}{jobRow.onList ? '' : ' (not on your saved list)'}</Text>
-          <Details row={jobRow} />
+          <Details row={jobRow} me={me} />
           <View style={styles.jobBtns}>
             {job.code === STATUS.ACCEPTED ? (
               <TouchableOpacity style={[styles.btn, styles.btnBlue]} disabled={busy}
@@ -147,7 +166,7 @@ export default function NearbySosScreen() {
                 </View>
                 <View style={[styles.vpi, { backgroundColor: theme.color }]}><Text style={styles.vpiText}>{theme.label} • VPI {q.vpi}</Text></View>
               </View>
-              <Details row={q} short />
+              <Details row={q} me={closed ? null : me} short />
               {q.state === 'cancelled' ? <Text style={styles.stateRed}>✕ Cancelled: {CANCEL_TEXT[q.n.cancel.reason] || q.n.cancel.reason}</Text>
                 : q.state === 'rescued' ? <Text style={styles.stateGrey}>✅ Rescued by {q.holder.name}</Text>
                 : q.state === 'taken' ? <Text style={styles.stateGrey}>🚑 {q.holder.name} accepted at {clock(q.holder.acceptedS * 1000)}</Text>
@@ -171,24 +190,28 @@ export default function NearbySosScreen() {
   );
 }
 
-// Who is there and what they need. From the saved list when the resident is on it, otherwise
+// Who is there, how far, and what they need. From the saved list when the resident is on it, otherwise
 // from the short info their phone sent ([BLE-INFO]).
-function Details({ row, short }) {
+function Details({ row, me, short }) {
   const r = row.resident;
+  // [BLE-DISTANCE] Until this phone has its own GPS position, the job card shows the SOS's coordinates.
+  const away = distanceText(me, row.place, row.place?.fromHome)
+    || (!short && row.place ? `📍 ${row.place.lat.toFixed(5)}, ${row.place.lng.toFixed(5)}` : '');
+  const awayLine = away ? <Text style={styles.away}>{away}</Text> : null;
   if (!r) {
     return (
-      <Text style={styles.detail}>
-        {row.needs?.length ? `Needs: ${row.needs.join(', ')}` : 'No special needs sent.'}
-        {row.n.sos.lat ? `\n📍 ${row.n.sos.lat.toFixed(5)}, ${row.n.sos.lng.toFixed(5)}` : ''}
-      </Text>
+      <View>
+        {awayLine}
+        <Text style={styles.detail}>{row.needs?.length ? `Needs: ${row.needs.join(', ')}` : 'No special needs sent.'}</Text>
+      </View>
     );
   }
   const people = (r.people || []).map((p) => `${p.name}${p.relationship ? ` (${p.relationship})` : ''}${p.mobility && p.mobility !== 'ambulatory' ? `, ${p.mobility}` : ''}${p.is_pregnant ? ', pregnant' : ''}`);
   return (
     <View>
+      {awayLine}
       <Text style={styles.detail}>Brgy. {r.barangay}{r.sitio ? `, ${r.sitio}` : ''}{r.landmark ? ` • 🚩 ${r.landmark}` : ''}</Text>
       {!short && people.length ? <Text style={styles.detail}>👪 {people.join('; ')}</Text> : null}
-      {!short && row.n.sos.lat ? <Text style={styles.detail}>📍 {row.n.sos.lat.toFixed(5)}, {row.n.sos.lng.toFixed(5)}</Text> : null}
       {!short && r.contact_no ? (
         <Text style={styles.link} onPress={() => Linking.openURL(`tel:${r.contact_no}`)}>📞 {r.contact_no}{r.emerg_no ? `  •  Emergency: ${r.emerg_name || ''} ${r.emerg_no}` : ''}</Text>
       ) : null}
@@ -219,6 +242,7 @@ const styles = StyleSheet.create({
   vpi: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, marginLeft: 8 },
   vpiText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
   detail: { fontSize: 12, color: '#334155', marginTop: 4 },
+  away: { fontSize: 13.5, color: '#1E3A8A', fontWeight: '900', marginTop: 5 },
   link: { fontSize: 12, color: '#1D4ED8', fontWeight: '800', marginTop: 4 },
   stateRed: { color: '#DC2626', fontWeight: '800', fontSize: 12, marginTop: 8 },
   stateGrey: { color: '#475569', fontWeight: '800', fontSize: 12, marginTop: 8 },

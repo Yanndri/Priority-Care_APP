@@ -325,7 +325,13 @@ export const reviewHazard = (hazardId, action, note = '') =>
 // Rescuer
 // ---------------------------------------------------------------
 
-export const getRescuerFeed = () => call(supabase.rpc('get_rescuer_feed'));
+// The siren (SosAlarm.jsx) and the SOS list (rescuerFeed.js) both ask for this at the same moment when
+// an SOS comes in, so calls less than 0.3 seconds apart share one download.
+let feedCall = { at: 0, promise: null };
+export function getRescuerFeed() {
+  if (Date.now() - feedCall.at > 300) feedCall = { at: Date.now(), promise: call(supabase.rpc('get_rescuer_feed')) };
+  return feedCall.promise;
+}
 // status: 'acknowledged' | 'en_route' | 'on_scene' | 'resolved' (a note is required to resolve)
 export const updateTicketStatus = (ticketId, status, note = '') =>
   call(supabase.rpc('update_dispatch_status', { p_ticket_id: ticketId, p_status: status, p_note: note }));
