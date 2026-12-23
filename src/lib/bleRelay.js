@@ -48,6 +48,7 @@
 // Every scrambled part is 16 bytes or less (one AES block), so the database can unscramble it simply.
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { hasServicesEnabledAsync } from 'expo-location';
 import BleRelay from '../../modules/ble-relay';
 import { supabase } from './supabase';
 import { isNoConnection, reachableHub } from './localHub';
@@ -73,6 +74,8 @@ const DELIVER_EVERY_MS = 20000;
 const CANCEL_REPEAT_MS = 30 * 60000; // [BLE-CANCEL] a cancel is repeated for 30 minutes
 const SOS_MAX_MS = 6 * 3600000; // an SOS (or an accepted one) is dropped after 6 hours
 const AWAKE_AFTER_MS = 2 * 60000; // [BLE-AWAKE] screen time for the last message (cancelled, rescued, gave back)
+const RETRY_SCAN_MS = 8000; // [BLE-READY] listening stopped: try again every 8 seconds
+const QUIET_SCAN_MS = 60000; // [BLE-READY] nothing heard for a minute: start listening afresh, in case it stopped silently
 const SAME_PACKET_MS = 3000; // [BLE-FAST] the exact same message is looked at once every 3 seconds
 const RELAY_KEY = 'pc.ble.relayOn.v1';
 const CARRY_KEY = 'pc.ble.carry.v1';
@@ -203,6 +206,10 @@ const engine = {
   sendNext: [], // [BLE-FAST] keys of new messages, sent before the round continues
   lastHeard: new Map(), // [BLE-FAST] message -> when it was last looked at
   listeners: new Set(), error: null,
+  checked: false, // [BLE-READY] true once this phone knows if Bluetooth can be used
+  locationOff: false, // [BLE-READY] Android hears nothing over Bluetooth while the phone's Location is off
+  scanDown: false, // [BLE-READY] Android stopped the listening; it is being started again
+  heardAt: 0, scanAt: 0, // [BLE-READY] last message heard, last time listening was started
 };
 const isRescuer = () => engine.profile?.role === 'rescuer';
 
@@ -239,12 +246,18 @@ function needsScreenOn() {
     && (j.done_ms ? now - j.done_ms < AWAKE_AFTER_MS : now - j.accepted_s * 1000 < SOS_MAX_MS));
 }
 
+// [BLE-READY] Really listening: Android's scan is on, and Location is on.
+const hearing = () => engine.running && !engine.locationOff && !engine.scanDown;
+
 const snapshot = () => ({
   available: Boolean(BleRelay),
   running: engine.running,
-  listening: engine.running && (engine.relayOn || isRescuer()),
+  checked: engine.checked, // [BLE-READY]
+  ready: hearing(), // [BLE-READY]
+  locationOff: engine.running && engine.locationOff,
+  listening: hearing() && (engine.relayOn || isRescuer()),
   relayOn: engine.relayOn,
-  carrying: engine.carry.filter((c) => !c.delivered && !c.cancelled).length,
+  carrying: engine.carry.filter((c) => !c.delivered && !c.cancelled && Date.now() - c.got_ms < SOS_MAX_MS).length,
   awake: needsScreenOn(), // [BLE-AWAKE]
   own: ownOpen() ? {
     id: engine.own.id, heard: engine.own.heard.length, delivered: engine.own.delivered, started_ms: engine.own.started_ms,
@@ -255,7 +268,8 @@ const snapshot = () => ({
   nearby: engine.nearby.slice(), // copies, so screens see a change
   job: activeJob() || null,
   jobs: engine.jobs.slice(),
-  error: engine.error,
+  error: engine.error || (engine.running && engine.locationOff ? 'Location is off. Turn on Location in the phone settings.'
+    : engine.running && engine.scanDown ? 'Restarting by itself. Wait a few seconds.' : null),
 });
 const notify = () => { const s = snapshot(); engine.listeners.forEach((fn) => { try { fn(s); } catch { /* ignore */ } }); };
 export function subscribeBle(fn) {
@@ -360,6 +374,7 @@ const knows = (id) => engine.carry.some((c) => c.id === id) || engine.nearby.som
 function onPacket({ a, b }) {
   if (!a || a.length < 14) return;
   const now = Date.now();
+  engine.heardAt = now;
   // [BLE-FAST] Android reports the same message about 10 times a second. Look at it once every
   // 3 seconds: the rest are skipped here, before any unscrambling.
   const same = `${a}|${b || ''}`;
@@ -553,9 +568,9 @@ function onCancel(a, head, carried) {
   }
   notify();
 }
-function queueCancelUpload(a, id) {
+function queueCancelUpload(a, id, mine = false) {
   if (engine.cancelUploads.some((u) => u.id === id)) return Promise.resolve();
-  engine.cancelUploads.unshift({ a: withHops(a, 0), id, at_ms: Date.now(), done: false, hub: false });
+  engine.cancelUploads.unshift({ a: withHops(a, 0), id, at_ms: Date.now(), done: false, hub: false, mine });
   setTimeout(deliverAll, 300);
   return saveCancelUploads();
 }
@@ -684,6 +699,15 @@ async function deliverAll() {
 // ---------- start and stop (BleRelayHost calls these) ----------
 const readJson = async (key, fallback) => { try { return JSON.parse((await AsyncStorage.getItem(key)) || 'null') ?? fallback; } catch { return fallback; } };
 
+// [BLE-READY] Is the phone's Location switched on? If the phone does not answer, assume yes: this must never hold up an SOS.
+async function locationIsOn() {
+  try { return await withTimeout(hasServicesEnabledAsync(), 1500, 'location') !== false; } catch { return true; }
+}
+function startListening() {
+  engine.scanAt = Date.now();
+  try { BleRelay.stopScan(); BleRelay.startScan(); } catch { /* watchBluetooth tries again */ }
+}
+
 export async function startBle(profile) {
   if (!BleRelay) return;
   engine.profile = profile;
@@ -700,17 +724,26 @@ export async function startBle(profile) {
   const jobLive = isRescuer() && engine.jobs.some((j) => j.rescuer_uid === profile?.uid && Date.now() - (j.done_ms || Date.now()) < CANCEL_REPEAT_MS);
   // Rescuers always listen (Nearby SOS). Others only when passing on is on or their own SOS needs it:
   // an open SOS keeps listening after the hall has it, because "Rescuer accepted" may come over Bluetooth.
-  if (!engine.relayOn && !ownOpen() && !ownCancelLive && !isRescuer()) { notify(); return; }
-  if (!(await hasBlePermissions())) { engine.error = 'NEEDS_PERMISSION'; notify(); return; }
+  if (!engine.relayOn && !ownOpen() && !ownCancelLive && !isRescuer()) { engine.error = null; engine.checked = true; notify(); return; }
+  const allowed = await hasBlePermissions();
+  const locationOff = !(await locationIsOn());
+  if (engine.running) return; // started by another call in the meantime
+  engine.checked = true;
+  if (!allowed) { engine.error = 'NEEDS_PERMISSION'; notify(); return; }
   if (!BleRelay.state()?.enabled) { engine.error = 'Bluetooth is off.'; notify(); return; }
   engine.error = null;
   engine.running = true;
+  engine.locationOff = locationOff;
   // Pick up what was being broadcast before the app closed.
   if (ownOpen() && !engine.own.delivered && !isRescued(engine.own)) {
     broadcast(`sos:${engine.own.id}`, engine.own.a, engine.own.b, SOS_MAX_MS);
     if (engine.own.info) broadcast(`info:${engine.own.id}`, engine.own.info, '', SOS_MAX_MS);
   }
   if (ownCancelLive) broadcast(`cancel:${engine.own.id}`, engine.own.cancel.a, '', CANCEL_REPEAT_MS - (Date.now() - engine.own.cancel.at_ms));
+  // [BLE-CANCEL] An earlier SOS I cancelled less than 30 minutes ago: keep telling nearby phones, also after a new SOS.
+  for (const u of engine.cancelUploads) if (u.mine && u.id !== engine.own?.id && Date.now() - u.at_ms < CANCEL_REPEAT_MS) {
+    broadcast(`cancel:${u.id}`, u.a, '', CANCEL_REPEAT_MS - (Date.now() - u.at_ms));
+  }
   const over = (c) => c.delivered || c.cancelled || isRescued(c) || isRescued(engine.nearby.find((n) => n.id === c.id));
   for (const c of engine.carry) if (!over(c) && c.hops < MAX_HOPS && Date.now() - c.got_ms < 3600000) {
     broadcast(`sos:${c.id}`, withHops(c.a, c.hops), c.b, 3600000 - (Date.now() - c.got_ms));
@@ -718,11 +751,12 @@ export async function startBle(profile) {
   }
   if (jobLive) for (const j of engine.jobs) if (j.rescuer_uid === profile?.uid) broadcastJob(j);
   engine.sub = BleRelay.addListener('onPacket', onPacket);
-  BleRelay.startScan();
+  engine.heardAt = Date.now();
+  startListening();
   engine.rotateTimer = setInterval(rotate, ROTATE_MS);
   engine.deliverTimer = setInterval(deliverAll, DELIVER_EVERY_MS);
   // Android quietly weakens a scan that runs for more than 30 minutes, so restart it every 10.
-  engine.rescanTimer = setInterval(() => { try { BleRelay.stopScan(); BleRelay.startScan(); } catch { /* ignore */ } }, 600000);
+  engine.rescanTimer = setInterval(startListening, 600000);
   rotate();
   notify();
   setTimeout(deliverAll, 1000);
@@ -731,11 +765,49 @@ export async function startBle(profile) {
 export function stopBle() {
   if (!BleRelay || !engine.running) return;
   engine.running = false;
+  engine.checked = false;
+  engine.scanDown = false;
   clearInterval(engine.rotateTimer); clearInterval(engine.deliverTimer); clearInterval(engine.rescanTimer);
   engine.sub?.remove(); engine.sub = null;
   engine.lastHeard.clear();
   try { BleRelay.stopScan(); BleRelay.stopAdvertise(); } catch { /* ignore */ }
   notify();
+}
+
+// [BLE-READY] Bluetooth can be switched on or off from the phone's pull-down menu while the app stays open.
+// src/components/BleRelayHost.jsx calls this every 3 seconds: Bluetooth went off = stop and say so;
+// it is back on (or was just allowed) = start again, and an open SOS is sent again by itself.
+// It also checks that the phone is really listening. Android can stop that without telling anyone, for
+// example after the app was opened and closed a few times within 30 seconds. Then it is started again here.
+let watching = false;
+async function checkListening() {
+  watching = true;
+  try {
+    const locationOff = !(await locationIsOn());
+    if (!engine.running) return;
+    const scanDown = BleRelay.state()?.scanning === false;
+    const changed = locationOff !== engine.locationOff || scanDown !== engine.scanDown;
+    const locationBack = engine.locationOff && !locationOff;
+    engine.locationOff = locationOff;
+    engine.scanDown = scanDown;
+    const now = Date.now();
+    if (!locationOff && (locationBack || (scanDown && now - engine.scanAt >= RETRY_SCAN_MS)
+      || now - Math.max(engine.heardAt, engine.scanAt) >= QUIET_SCAN_MS)) startListening();
+    if (changed) notify();
+  } finally { watching = false; }
+}
+export async function watchBluetooth() {
+  if (!BleRelay || !engine.profile || watching || AppState.currentState !== 'active') return;
+  const enabled = Boolean(BleRelay.state()?.enabled);
+  if (engine.running) {
+    if (enabled) { await checkListening(); return; }
+    stopBle();
+    engine.error = 'Bluetooth is off.'; engine.checked = true;
+    notify();
+  } else if (engine.error && enabled) {
+    watching = true;
+    try { if (await hasBlePermissions()) await startBle(engine.profile); } finally { watching = false; }
+  }
 }
 
 // Turns the engine on or off after the switch or the own SOS changed.
@@ -790,7 +862,7 @@ export async function cancelOwnBleSos(reason = 'accidental') {
   engine.outbound.delete(`sos:${id}`);
   engine.outbound.delete(`info:${id}`);
   await saveOwn();
-  await queueCancelUpload(a, id); // saved first: a restart reads the list back from the phone
+  await queueCancelUpload(a, id, true); // saved first: a restart reads the list back from the phone
   if (!engine.running) await restartBle();
   broadcast(`cancel:${id}`, a, '', CANCEL_REPEAT_MS);
   notify();
@@ -820,13 +892,16 @@ function broadcastJob(job) {
 }
 
 // My own status, kept in the Nearby item too, so my list shows "Rescued by Jerome" (not "open")
-// after I finish, and the first-to-accept check counts me.
+// after I finish, and the first-to-accept check counts me. Also in the copy this phone carries, so an
+// SOS I marked Rescued is not brought to the hall laptop as a new one when I am back on its WiFi.
 function recordMine(job) {
-  const n = engine.nearby.find((x) => x.id === job.id);
-  if (!n) return;
   const uidHex = uidToHex(job.rescuer_uid);
-  n.rescuers = { ...(n.rescuers || {}), [uidHex]: { uidHex, code: job.code, acceptedS: job.accepted_s, name: job.name } };
+  const mine = { uidHex, code: job.code, acceptedS: job.accepted_s, name: job.name };
+  for (const x of [...engine.nearby, ...engine.carry]) {
+    if (x.id === job.id) x.rescuers = { ...(x.rescuers || {}), [uidHex]: mine };
+  }
   saveNearby();
+  saveCarry();
 }
 
 // [BLE-ACCEPT] The rescuer taps Accept on the Nearby SOS screen.

@@ -20,12 +20,17 @@ in VS Code to search the whole folder) and type the tag.
 | `[BLE-RING]` | An SOS heard over Bluetooth rings the rescuer's siren and red screen, once per SOS | app `src/components/SosAlarm.jsx`, `src/lib/bleRescue.js` (`rowsToRing`, `bleTwin`) |
 | `[BLE-DISTANCE]` | "120 m north-east of you", worked out on the phone from two GPS positions | app `src/lib/location.js` (`distanceText`), `src/app/(rescuer)/nearby.jsx` |
 | `[BLE-AWAKE]` | The screen stays on by itself, because Bluetooth stops when it turns off | app `src/lib/bleRelay.js` (`needsScreenOn`), `src/components/BleRelayHost.jsx`, `src/lib/screenAwake.js` |
+| `[BLE-READY]` | "🟢 Bluetooth ready" under the name on both Home screens. Orange when Bluetooth or Location is off. The app checks every 3 seconds that it is really listening and starts again by itself | app `src/components/BleStatusLine.jsx`, `src/lib/bleRelay.js` (`watchBluetooth`, `checkListening`), `src/components/BleRelayHost.jsx` |
+| `[APP-VERSION]` | "Built Dec 24, 2026, 12:30 AM" on login and in Profile: same time = same APK | app `app.config.js`, `src/components/BuildStamp.jsx` |
 | `[BLE-FAST]` | Small savings: new messages go out first, repeats are skipped, one hall search per round | app `src/lib/bleRelay.js` |
+
+Not Bluetooth: `[CONSENT]` is the "I agree" box on the last step of registration (`src/app/(auth)/register.jsx`).
 
 Not Bluetooth, but used right after it: `[CENTER-FULL]` ("full, go next" with no internet) is in the website
 repo's `wifi-hub/server.mjs` (`centersNow`, `nearestCenter`) and in the app's `src/app/(rescuer)/hall.jsx`.
 
-Database code: website repo `supabase/migrations/20261218_03_ble_rescuer.sql`.
+Database code: website repo `supabase/migrations/20261218_03_ble_rescuer.sql` and `20261223_01_ble_late_upload.sql`
+(a rescue that uploads late never closes a newer SOS of the same resident).
 
 ## How it works (for the panel)
 

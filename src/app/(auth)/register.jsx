@@ -27,9 +27,9 @@ export const FLOOR_LEVELS = [
   { id: 'floor3', label: '3rd or higher' },
 ];
 
-// TEMPORARY for testing: true lets "Next" move on without checking the step.
-// "Create my account" still checks everything. Set back to false before the defense.
-const SKIP_STEP_CHECKS = true;
+// For testing only: true lets "Next" move on without checking the step.
+// "Create my account" still checks everything. Keep it false in every APK.
+const SKIP_STEP_CHECKS = false;
 
 // Sitio choice meaning "my sitio isn't on the barangay's list" (saved as no sitio).
 const NO_SITIO = '__none__';
@@ -41,7 +41,7 @@ const STEP_FIELDS = [
   ['firstName', 'lastName', 'contact', 'sex', 'birthdate', 'emergName', 'emergContact'],
   ['barangay', 'sitio', 'landmark'],
   [], // household: the member pop-up already requires a name
-  ['idNumber', 'idImage', 'pin', 'pinConfirm'],
+  ['idNumber', 'idImage', 'pin', 'pinConfirm', 'agree'],
 ];
 
 const label = (list, id) => list.find((x) => x.id === id)?.label || '';
@@ -125,6 +125,7 @@ export default function RegisterScreen() {
   const [idImage, setIdImage] = useState(null);
   const [pin, setPin] = useState('');
   const [pinConfirm, setPinConfirm] = useState('');
+  const [agree, setAgree] = useState(false); // [CONSENT] the "I agree" box
   const [submitting, setSubmitting] = useState(false);
 
   // Red messages under fields: key -> message
@@ -209,6 +210,7 @@ export default function RegisterScreen() {
     if (!idImage) e.idImage = 'Add a photo of your ID.';
     if (!/^\d{6}$/.test(pin)) e.pin = 'PIN must be exactly 6 digits.';
     else if (pin !== pinConfirm) e.pinConfirm = "PINs don't match.";
+    if (!agree) e.agree = 'Tick this box to create your account.';
     return e;
   };
 
@@ -238,7 +240,12 @@ export default function RegisterScreen() {
   };
 
   const handleSubmit = async () => {
-    if (!checkStep(3)) return;
+    if (!checkStep(3)) {
+      // Only the "I agree" box is missing: it is at the bottom, so scroll to it.
+      const e = findErrors();
+      if (STEP_FIELDS[3].every((k) => k === 'agree' || !e[k])) scrollRef.current?.scrollToEnd({ animated: true });
+      return;
+    }
     // Earlier steps were checked on "Next", but check again in case something changed.
     for (let s = 0; s < 3; s += 1) {
       if (!checkStep(s)) return goTo(s);
@@ -453,6 +460,23 @@ export default function RegisterScreen() {
           </TouchableOpacity>
         ))}
       </View>
+
+      {/* [CONSENT] Data Privacy Act (RA 10173): no account is created until this box is ticked,
+          so every account made on this screen has the resident's yes. */}
+      <TouchableOpacity
+        style={styles.agreeRow}
+        onPress={() => { setAgree(!agree); clearErr('agree'); }}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: agree }}
+      >
+        <View style={[styles.agreeBox, agree && styles.agreeBoxOn, errors.agree && styles.inputError]}>
+          {agree ? <Text style={styles.agreeTick}>✓</Text> : null}
+        </View>
+        <Text style={styles.agreeText}>
+          I agree that my barangay, the MDRRMO and their rescuers may use my household's details, ID and location to help us in a disaster (Data Privacy Act, RA 10173).
+        </Text>
+      </TouchableOpacity>
+      {err('agree')}
     </>
   );
 
@@ -644,6 +668,12 @@ const styles = StyleSheet.create({
   reviewRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 9, borderBottomWidth: 1, borderColor: '#F1F5F9' },
   reviewKey: { width: 90, fontSize: FONT_SIZES.caption, color: MUTED, fontWeight: FONT_WEIGHTS.bold },
   reviewVal: { flex: 1, fontSize: FONT_SIZES.caption, color: '#0F172A', fontWeight: FONT_WEIGHTS.bold },
+
+  agreeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 14, paddingVertical: 4 },
+  agreeBox: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: NAVY, alignItems: 'center', justifyContent: 'center' },
+  agreeBoxOn: { backgroundColor: NAVY },
+  agreeTick: { color: '#FFFFFF', fontSize: FONT_SIZES.body, fontWeight: FONT_WEIGHTS.black },
+  agreeText: { flex: 1, fontSize: FONT_SIZES.caption, color: '#334155', lineHeight: 19 },
 
   footer: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, borderTopWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
   btnBack: { flex: 1, borderWidth: 1, borderColor: LINE, borderRadius: 8, paddingVertical: 13, alignItems: 'center' },

@@ -97,7 +97,7 @@ export default function NearbySosScreen() {
 
   const status = !bleSupported() ? 'This phone cannot use Bluetooth SOS (Android app only).'
     : ble?.error === 'NEEDS_PERMISSION' ? 'Bluetooth permission needed.'
-    : ble?.error ? `Bluetooth: ${ble.error}`
+    : ble?.error ? `Not listening: ${ble.error}`
     : listening ? '🟢 Listening for SOS over Bluetooth • screen stays on'
     : 'Bluetooth is starting…';
 
@@ -110,7 +110,7 @@ export default function NearbySosScreen() {
           <Text style={styles.sub}>{status}</Text>
         </View>
       </View>
-      {ble?.error === 'NEEDS_PERMISSION' || /off/i.test(ble?.error || '') ? (
+      {ble?.error === 'NEEDS_PERMISSION' || /Bluetooth is off/i.test(ble?.error || '') ? (
         <TouchableOpacity style={styles.permBtn} onPress={() => allowBle()}><Text style={styles.permText}>Allow Bluetooth</Text></TouchableOpacity>
       ) : null}
 

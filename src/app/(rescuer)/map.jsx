@@ -886,7 +886,7 @@ export default function RescuerMapScreen() {
               </Text>
               {selectedResident.lat != null && selectedResident.lng != null && !isInCordova(Number(selectedResident.lat), Number(selectedResident.lng)) && (
                 <Text style={styles.displacedNoticeText}>
-                  ⚠️ Outside Cordova: the MDRRMO coordinates with that town
+                  ⚠️ Outside the covered barangays: the MDRRMO coordinates with that town
                 </Text>
               )}
               {selectedResident.homeKnown === false ? null : selectedDistFromHome > 35 ? (

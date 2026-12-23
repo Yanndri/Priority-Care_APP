@@ -15,6 +15,7 @@ import HomeLocationPicker from '../../components/HomeLocationPicker';
 import ChangePasscode from '../../components/ChangePasscode';
 import HubSetting from '../../components/HubSetting';
 import BleRelaySetting from '../../components/BleRelaySetting';
+import BuildStamp from '../../components/BuildStamp';
 
 // What the screen edits, built from get_my_profile.
 function formFromProfile(profile) {
@@ -371,6 +372,7 @@ export default function ResidentProfileScreen() {
 
         <HubSetting />
         <BleRelaySetting />
+        <BuildStamp />
       </ScrollView>
       </KeyboardSafe>
 

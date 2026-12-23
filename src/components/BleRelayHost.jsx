@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { useSession } from './SessionProvider';
-import { bleState, bleSupported, startBle, stopBle, subscribeBle } from '../lib/bleRelay';
+import { bleState, bleSupported, startBle, stopBle, subscribeBle, watchBluetooth } from '../lib/bleRelay';
 import { refreshRoster } from '../lib/bleRescue';
 import { keepScreenOn } from '../lib/screenAwake';
 
@@ -21,7 +21,9 @@ export default function BleRelayHost() {
       if (s === 'active') { startBle(profile); refresh(); }
       else stopBle();
     });
-    return () => { sub.remove(); stopBle(); };
+    // [BLE-READY] Notice Bluetooth being switched on or off while the app is open.
+    const watch = setInterval(watchBluetooth, 3000);
+    return () => { sub.remove(); clearInterval(watch); stopBle(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid]);
 

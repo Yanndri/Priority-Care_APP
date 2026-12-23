@@ -4,6 +4,7 @@ import { View, Text, StyleSheet, FlatList, TouchableOpacity, Vibration } from 'r
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import BottomNav from '../../components/BottomNav';
+import BleStatusLine from '../../components/BleStatusLine';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
 import { sortResidentsByVPI, getVPITheme } from '../../utils/vpi';
 import { useSession } from '../../components/SessionProvider';
@@ -115,8 +116,9 @@ export default function RescuerDispatchScreen() {
     <View style={[styles.container, { paddingTop: insets.top + 8 }]}>
       {/* Header */}
       <View style={styles.header}>
-        <View>
-          <Text style={styles.sub}>MY UNIT: {unitLabel.toUpperCase()}</Text>
+        {/* flex: 1 = a long team name wraps instead of pushing the Map button off the screen */}
+        <View style={{ flex: 1 }}>
+          <Text style={styles.sub} numberOfLines={2}>MY UNIT: {unitLabel.toUpperCase()}</Text>
           <Text style={styles.title}>SOS calls ({sorted.length})</Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -141,6 +143,7 @@ export default function RescuerDispatchScreen() {
             <Text style={styles.mapBtnText}>🗺️ Map</Text>
           </TouchableOpacity>
         </View>
+        <View style={{ width: '100%' }}><BleStatusLine profilePath="/(rescuer)/profile" /></View>
       </View>
 
       {/* The hall sent this team to an SOS (or the team claimed one): say so on the main screen too. */}
@@ -320,10 +323,10 @@ export default function RescuerDispatchScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 10, backgroundColor: '#FFF', borderBottomWidth: 1, borderColor: '#E2E8F0' },
+  header: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 8, justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 10, backgroundColor: '#FFF', borderBottomWidth: 1, borderColor: '#E2E8F0' },
   sub: { fontSize: 9.5, fontWeight: '800', color: '#64748B' },
   title: { fontSize: 17, fontWeight: '900', color: '#0F172A' },
-  mapBtn: { backgroundColor: '#1E3A8A', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 },
+  mapBtn: { backgroundColor: '#1E3A8A', paddingHorizontal: 9, paddingVertical: 7, borderRadius: 8 },
   mapBtnText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
   hallBtn: { backgroundColor: '#0F766E' },
   bleBtn: { backgroundColor: '#7C3AED' },

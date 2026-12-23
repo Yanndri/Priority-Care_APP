@@ -7,6 +7,7 @@ import ChangePasscode from '../../components/ChangePasscode';
 import KeyboardSafe from '../../components/KeyboardSafe';
 import RescuerHubConnect from '../../components/RescuerHubConnect';
 import BleRelaySetting from '../../components/BleRelaySetting';
+import BuildStamp from '../../components/BuildStamp';
 import { useSession } from '../../components/SessionProvider';
 import { signOut } from '../../services/api';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
@@ -114,6 +115,7 @@ export default function RescuerProfileScreen() {
         <TouchableOpacity style={[styles.logoutBtn, { marginTop: 0 }]} onPress={handleSignOut}>
           <Text style={styles.logoutText}>Sign out</Text>
         </TouchableOpacity>
+        <BuildStamp />
       </ScrollView>
       </KeyboardSafe>
       <BottomNav />

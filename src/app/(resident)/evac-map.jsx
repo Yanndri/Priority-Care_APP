@@ -226,7 +226,7 @@ export default function ResidentEvacMapScreen() {
     <View style={styles.container}>
       <View style={[styles.topBar, { paddingTop: insets.top + 6 }]}>
         <View style={styles.headerTextGroup}>
-          <Text style={styles.sub}>CORDOVA</Text>
+          <Text style={styles.sub}>MAP</Text>
           <Text style={styles.title} numberOfLines={1}>Hazard & evacuation center map</Text>
         </View>
         <TouchableOpacity

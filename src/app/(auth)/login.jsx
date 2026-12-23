@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert } from 'react-native';
 import KeyboardSafe from '../../components/KeyboardSafe';
+import BuildStamp from '../../components/BuildStamp';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { signInResident, signInRescuer } from '../../services/api';
@@ -55,7 +56,7 @@ export default function LoginScreen() {
     <KeyboardSafe style={{ backgroundColor: '#F8FAFC' }}>
     <View style={[styles.container, { paddingTop: insets.top + 30 }]}>
       <View style={styles.brandBox}>
-        <Text style={styles.badge}>MDRRMO CORDOVA</Text>
+        <Text style={styles.badge}>MDRRMO</Text>
         <Text style={styles.title}>PriorityCare</Text>
         <Text style={styles.sub}>Disaster rescue and evacuation for every barangay</Text>
       </View>
@@ -139,6 +140,7 @@ export default function LoginScreen() {
           </Text>
         )}
       </View>
+      <BuildStamp />
     </View>
     </KeyboardSafe>
   );

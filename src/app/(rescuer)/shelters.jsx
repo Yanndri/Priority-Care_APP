@@ -135,7 +135,7 @@ export default function RescuerSheltersScreen() {
         contentContainerStyle={{ padding: 14, gap: 12 }}
         ListHeaderComponent={
           <View style={{ gap: 8, marginBottom: 4 }}>
-            <Text style={styles.secTitle}>OPEN CENTERS IN CORDOVA{here ? ' · NEAREST FIRST' : ''}</Text>
+            <Text style={styles.secTitle}>OPEN CENTERS{here ? ' · NEAREST FIRST' : ''}</Text>
           </View>
         }
         renderItem={({ item }) => (

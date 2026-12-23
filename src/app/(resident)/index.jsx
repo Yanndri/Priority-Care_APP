@@ -12,6 +12,7 @@ import {
   getMySos, raiseSos, cancelSos, getHouseholdStatus, setMemberMissing, getPublicMap, subscribe, onLiveSignal,
   getMyPreemptive, personBadge, MOBILITY_LABELS,
 } from '../../services/api';
+import BleStatusLine from '../../components/BleStatusLine';
 import DisasterBanner, { EndedDisasterNotice } from '../../components/DisasterBanner';
 import AtCentreCard from '../../components/AtCentreCard';
 import { useMyRescue, RescueStatusCard } from '../../components/RescueWatcher';
@@ -351,6 +352,7 @@ ${hubError.message}`);
         <View>
           <Text style={styles.headerSub}>MY HOUSEHOLD</Text>
           <Text style={styles.headerTitle}>{fullName || 'Resident'}</Text>
+          <BleStatusLine profilePath="/(resident)/profile" />
         </View>
         <TouchableOpacity
           style={[styles.badgeVerified, !profile?.is_verified && styles.badgePending]}
