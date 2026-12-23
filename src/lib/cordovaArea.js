@@ -19,6 +19,7 @@ function insidePolygon(lat, lng, rings) {
   return !rings.slice(1).some((hole) => insideRing(lat, lng, hole));
 }
 
+// [HOW] Which barangay is this pin in? Point-in-polygon (ray casting) against the barangay borders. Works offline.
 export function barangayAt(lat, lng) {
   const hit = borders.features.find(({ geometry: g }) =>
     g.type === 'Polygon'

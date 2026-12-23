@@ -22,6 +22,7 @@ const SessionContext = createContext({ profile: null, loading: true, offline: fa
 const isNetworkFailure = (e) =>
   isAuthRetryableFetchError(e) || /network request failed|fetch failed|no connection|timed? ?out|aborted/i.test(e?.message || '');
 
+// [HOW] Staying signed in offline: the last profile is saved on the phone, only for the same login, and removed on sign-out.
 async function readSavedProfile(uid) {
   try {
     const saved = JSON.parse((await AsyncStorage.getItem(PROFILE_KEY)) || 'null');

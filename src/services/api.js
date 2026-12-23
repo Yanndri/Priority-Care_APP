@@ -74,6 +74,7 @@ export function normalizeContact(contact) {
   if (/^9\d{9}$/.test(d)) return `0${d}`;
   return d;
 }
+// [HOW] Login with mobile number + PIN: Supabase Auth needs an email, so the number is turned into one. Supabase keeps the PIN as a hash, so we cannot read it.
 export const residentLoginEmail = (contact) => `${normalizeContact(contact)}@resident.prioritycare.local`;
 
 function friendly(error) {
@@ -124,6 +125,7 @@ export const getMyProfile = () => call(supabase.rpc('get_my_profile'));
 
 // Forgot PIN (pin-reset Edge Function). Prototype: the SMS is simulated, so the
 // function returns the text message and the app shows it as a notification.
+// [HOW] Forgot PIN (one-time code, OTP): 6 digits, good for 10 minutes. The text message is simulated in this prototype; no SMS provider is connected yet.
 async function pinReset(body) {
   const { data, error } = await supabase.functions.invoke('pin-reset', { body });
   if (error) {
@@ -175,6 +177,7 @@ export const listDocumentTypes = () =>
 //         id_code, id_number, id_image (picker asset), facade_image (picker asset) }
 // Returns { profile, warnings[] }: the login exists once the first step succeeds;
 // photo uploads that fail afterwards are reported as warnings, not errors.
+// [HOW] Registration: a server function (register-resident) makes the login and saves the household. If saving fails, the login is removed too.
 export async function registerResident(form) {
   const head = categoryToMember(form.category);
   const body = {
@@ -242,6 +245,7 @@ export async function uploadImage(bucket, prefix, asset) {
 }
 
 // Short-lived link for showing a private photo; null when there is none.
+// [HOW] ID and house photos: kept in private storage. A photo opens only through a link that expires after 1 hour.
 export async function signedPhotoUrl(bucket, path) {
   if (!path) return null;
   if (/^https?:/.test(path)) return path;
@@ -358,6 +362,7 @@ export const cancelBackupRequest = (requestId) =>
 
 // Hazard alarms (STEP 20): "I see it too" from people within 1 km, and the alarm level
 // (1 + confirmations + other reports of the same type within 300 m).
+// [HOW] Is a hazard report real? Alarm level = 1 + verified people within 1 km who tapped "I see it too" + other verified reports of the same type within 300 m. Staff still confirm it.
 export const getHazardAlarms = () => call(supabase.rpc('get_hazard_alarms'));
 export const confirmHazard = (hazardId, coords) =>
   call(supabase.rpc('confirm_hazard', { p_hazard_id: hazardId, p_lat: coords?.lat ?? null, p_lng: coords?.lng ?? null }));
@@ -393,6 +398,7 @@ export const confirmResidentLocated = (ticketId, fix) =>
   }));
 // Re-run center selection (e.g. to transfer: pass the current center in exclude).
 // roadOrder: center ids sorted by road distance; the server reserves the first one that still has room.
+// [HOW] Two teams, last space (race condition): the database locks the centers while it reserves, so two teams can never take the same space. SQL function: assign_evacuation_center.
 export const assignEvacuationCenter = (ticketId, { fix = null, centerId = null, exclude = [], roadOrder = null } = {}) =>
   call(supabase.rpc('assign_evacuation_center', {
     p_ticket_id: ticketId, p_lat: fix?.lat ?? null, p_lng: fix?.lng ?? null, p_center_id: centerId, p_exclude: exclude,
@@ -420,6 +426,7 @@ export function subscribe(tables, onChange) {
 // (public.live_signals: events, centers, shelter_plans, sos, tickets, units, evacuation,
 // hazards, missing, preemptive, residents, accounts). The signal only says that something
 // changed; the screen then reloads through its usual RPCs. Bursts are merged into one call.
+// [HOW] Real-time updates (Supabase Realtime, WebSocket): the database only says "something changed", then the screen loads what this login may see.
 export function onLiveSignal(topics, onChange) {
   let timer = null;
   const fire = () => {

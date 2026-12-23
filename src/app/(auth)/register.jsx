@@ -461,6 +461,7 @@ export default function RegisterScreen() {
         ))}
       </View>
 
+      {/* [HOW] Data Privacy Act (RA 10173): no account is made until the resident ticks "I agree". */}
       {/* [CONSENT] Data Privacy Act (RA 10173): no account is created until this box is ticked,
           so every account made on this screen has the resident's yes. */}
       <TouchableOpacity

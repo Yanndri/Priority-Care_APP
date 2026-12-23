@@ -16,6 +16,7 @@ import ChangePasscode from '../../components/ChangePasscode';
 import HubSetting from '../../components/HubSetting';
 import BleRelaySetting from '../../components/BleRelaySetting';
 import BuildStamp from '../../components/BuildStamp';
+import OfflineMapCard from '../../components/OfflineMapCard';
 
 // What the screen edits, built from get_my_profile.
 function formFromProfile(profile) {
@@ -370,6 +371,7 @@ export default function ResidentProfileScreen() {
           )}
         </TouchableOpacity>
 
+        <OfflineMapCard />
         <HubSetting />
         <BleRelaySetting />
         <BuildStamp />

@@ -68,6 +68,7 @@ export const NEED_LABELS = [
 export const STATUS = { GAVE_BACK: 0, ACCEPTED: 1, ON_SCENE: 2, RESCUED: 3 };
 // [BLE-CANCEL] Same reasons and order as the database's relay_ble_cancel (1, 2, 3).
 export const CANCEL_REASONS = ['self_evacuated', 'threat_receded', 'accidental'];
+// [HOW] Bluetooth relay (multi-hop, the "mesh" question): an SOS is passed from phone to phone, up to 3 phones in a chain, until one reaches the hall or the internet.
 const MAX_HOPS = 3; // phones in a chain
 const ROTATE_MS = 1500; // how long each message is broadcast before the next one
 const DELIVER_EVERY_MS = 20000;
@@ -99,6 +100,7 @@ const hexInt32 = (hex) => {
 const uint32Hex = (v) => (Math.max(0, Math.round(v)) >>> 0).toString(16).padStart(8, '0');
 const byteHex = (v) => (Math.max(0, Math.min(255, Math.round(v))) | 0).toString(16).padStart(2, '0');
 const ivFor = (id, part) => `5043${id}${part}00000000000000`;
+// [HOW] Encryption over Bluetooth: AES-128 in CTR mode, so scanner apps cannot read an SOS. Every copy of the app has the key, so it hides the SOS from strangers but is not strong security.
 const scramble = (id, part, hex) => BleRelay.aesCtr(BLE_KEY, ivFor(id, part), hex);
 // Text to plain letters (ñ -> n), cut or padded with zero bytes to exactly n bytes.
 const textHex = (text, n) => {
@@ -215,6 +217,7 @@ const isRescuer = () => engine.profile?.role === 'rescuer';
 
 // [BLE-ACCEPT] Who holds an SOS: of all rescuers that accepted it (and did not give it back),
 // the one who tapped Accept first. Same second: the smaller account id, so every phone agrees.
+// [HOW] Two rescuers accept the same SOS (race condition): the earliest tap wins, and every phone works out the same winner with no server.
 export function winnerOf(rescuers) {
   return Object.values(rescuers || {}).filter((s) => s.code !== STATUS.GAVE_BACK)
     .sort((x, y) => x.acceptedS - y.acceptedS || (x.uidHex < y.uidHex ? -1 : 1))[0] || null;
@@ -631,6 +634,7 @@ function markDelivered(item, where) {
 // part, so a phone with no signal does not wait 8 seconds for every SOS it carries.
 let delivering = false;
 let deliverAgain = false;
+// [HOW] Syncing back online: what happened over Bluetooth goes to the hall laptop, and to the website once there is internet. Checked every 20 s.
 async function deliverAll() {
   if (!engine.running) return;
   if (delivering) { deliverAgain = true; return; }
@@ -834,6 +838,7 @@ export function needsFromHousehold(resident, people = []) {
 export const shortNameOf = (f, l) => `${String(f || '').trim()}${l ? ` ${String(l).trim()[0]}.` : ''}`.slice(0, 12);
 
 // Starts broadcasting this phone's SOS and its short info. Throws with a plain reason when Bluetooth can't be used.
+// [HOW] Bluetooth SOS (BLE advertising): the phone broadcasts a small message, so no pairing. Nearby phones with the app open catch it and pass it on.
 export async function sendSosOverBle({ profile, type, coords, headcount, needs = 0 }) {
   if (!BleRelay) throw new Error('This phone cannot send SOS over Bluetooth (Android app only).');
   if (!profile?.uid) throw new Error('Your account details are not loaded yet.');

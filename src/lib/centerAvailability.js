@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getCenterAvailability, onLiveSignal } from '../services/api';
 
+// [HOW] Free spaces in a center = capacity - people inside - spaces held for people on the way.
 export function useCenterAvailability({ enabled = true, pollMs = 30000 } = {}) {
   const [byId, setById] = useState({});
   const [loaded, setLoaded] = useState(false);

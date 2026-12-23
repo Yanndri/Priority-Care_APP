@@ -1,6 +1,6 @@
 // The offline map: one download of all of Cordova's map tiles (zoom 13 to 16, about
 // 700 tiles, roughly 10 MB) into the phone's storage. The map uses them when there
-// is no signal. Started and removed from the responder's Profile screen.
+// is no signal. Started and removed from the Profile screen (residents and rescuers).
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
 
@@ -31,6 +31,7 @@ export async function getOfflineMapInfo() {
 }
 
 // onProgress(done, total). Tiles already saved are skipped, so it doubles as "Update".
+// [HOW] Offline map: saves the street map pictures (OpenStreetMap tiles, zoom 13 to 16) on the phone, so the map still shows with no signal.
 export async function downloadCordovaMap(onProgress = () => {}) {
   const tiles = cordovaTiles();
   let done = 0;

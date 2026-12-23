@@ -68,6 +68,7 @@ export function stopAlarm() {
 }
 
 // Rings the siren and vibrates, and puts a notification on the phone.
+// [HOW] Siren: sound + vibration + phone notification. Stops by itself after 1 minute. The app must be open; there are no push notifications yet.
 export async function soundAlarm({ title, body, data = {} }) {
   prepareAlarm();
   try {

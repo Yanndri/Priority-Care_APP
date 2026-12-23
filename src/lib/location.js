@@ -14,6 +14,7 @@ const withTimeout = (promise, ms) => Promise.race([
 // then to null, so the caller can use the registered home location instead.
 // A demo location picked on the map (e.g. for a demo outside Cordova) wins over the phone's GPS
 // until "Use phone GPS" is chosen again, so the SOS, nearest shelters and hazard reports all use it.
+// [HOW] GPS: works with no internet. Waits at most 10 s, then uses the last known spot (up to 30 min old), then the registered home pin.
 export async function getCurrentCoords({ precise = false, timeoutMs } = {}) {
   const demo = getDemoSpot();
   if (demo) return demo;
@@ -86,6 +87,7 @@ export async function getLocationFix({ timeoutMs = 15000 } = {}) {
 }
 
 // Straight-line distance in meters; null when either point is missing.
+// [HOW] Haversine formula: straight-line distance in meters between two GPS points on a round earth.
 export function distanceMeters(a, b) {
   if (!a || !b || a.lat == null || a.lng == null || b.lat == null || b.lng == null) return null;
   const R = 6371e3;

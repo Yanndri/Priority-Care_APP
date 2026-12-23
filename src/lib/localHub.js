@@ -76,6 +76,7 @@ async function netsToSearch() {
 }
 
 // Asks every address on one network at once (64 at a time); the first hub to answer wins.
+// [HOW] Finding the hall laptop: first its last known address, then every address on this WiFi (port 8787). Nobody types an IP address.
 async function scanNet(net) {
   const hosts = Array.from({ length: 254 }, (_, i) => i + 1);
   for (let i = 0; i < hosts.length; i += 64) {
@@ -172,6 +173,7 @@ export async function pingHub(url) {
 const reportId = () => `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 // profile: the signed-in resident from useSession(). Throws if no hub is set or it can't be reached.
+// [HOW] SOS over the hall WiFi: a normal HTTP request to the laptop on the same router, so no internet is needed. Each SOS has its own id, so sending it twice counts once.
 export async function sendSosToHub({ profile, type, coords, note, headcount, withMembers }) {
   const url = await getHubUrl({ force: true });
   if (!url) throw new Error('No barangay WiFi hub is set up on this phone.');
@@ -296,6 +298,7 @@ export const isNoConnection = (e) =>
 // On scene / Rescued / Brought to center are saved on this phone when the hall can't be reached,
 // and sent by themselves the next time the phone reaches the hall. Each has its own id, so
 // sending one twice never counts twice.
+// [HOW] Offline queue (store and forward): a rescuer's steps are saved on the phone and sent by themselves once the hall is reachable again.
 const TEAM_QUEUE_KEY = 'pc.localHub.teamQueue.v1';
 const hubUnreachable = (e) => /could not reach|did not answer|network request failed/i.test(e?.message || '');
 const postAsRescuer = (profile, path, body) => rescuerHubFetch(profile, path, {

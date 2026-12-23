@@ -7,6 +7,7 @@ import * as Location from 'expo-location';
 // A fix older than this is shown as "signal lost".
 export const GPS_STALE_MS = 30000;
 
+// [HOW] Rescuer's location and privacy: GPS runs only while the map is open and is not sent to the website. On the hall WiFi, a team with an SOS shows on the hall map.
 export function useTracker({ active = true } = {}) {
   const [s, setS] = useState({ permission: 'unknown', servicesOn: true, fix: null });
   useEffect(() => {

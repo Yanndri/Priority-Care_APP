@@ -1,5 +1,6 @@
 import { COLORS } from '../constants/colors';
 
+// [HOW] Priority score (VPI), 0 to 100 for one household: mobility up to 40 + dependents up to 35 + house material up to 25. 70+ is Critical, 40+ is Assisted. Weights were chosen by our team.
 export function calculateVPI({
   semiCount = 0,
   nonAmbulatoryCount = 0,

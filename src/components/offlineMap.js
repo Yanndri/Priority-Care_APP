@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Paths } from 'expo-file-system';
 import rawGeoJSON from '../constants/cordova-borders.json';
+import { LEAFLET_CSS, LEAFLET_JS } from '../constants/leafletCode';
 
 export default function OfflineMap({
   residents = [],
@@ -151,8 +152,8 @@ export default function OfflineMap({
     <html>
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <style>${LEAFLET_CSS}</style>
+        <script>${LEAFLET_JS}</script>
         <style>
           body, html, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: #e2e8f0; }
           .leaflet-div-icon { background: transparent !important; border: none !important; }

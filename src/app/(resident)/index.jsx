@@ -19,6 +19,7 @@ import { useMyRescue, RescueStatusCard } from '../../components/RescueWatcher';
 import { getCurrentCoords, distanceMeters, formatDistance, shelterLoad } from '../../lib/location';
 import { isInCordova } from '../../lib/cordovaArea';
 import { sendSosToHub, sendCancelToHub, isNoConnection, getHubSosStatus, hallLineFromNote, noteWithoutHub } from '../../lib/localHub';
+import { useMySos, hallSaysDone, sosAfterWebsite } from '../../lib/mySos';
 import { sendSosOverBle, cancelOwnBleSos, finishOwnBleSos, bleState, subscribeBle, needsFromHousehold } from '../../lib/bleRelay';
 
 const clock = (iso) => {
@@ -58,7 +59,7 @@ export default function ResidentDashboard() {
   const isDisplaced = distFromHome != null && distFromHome > 150;
 
   const [activeTab, setActiveTab] = useState(params.tab || 'SOS');
-  const [sos, setSos] = useState(cached?.sos ?? null);
+  const [sos, setSos] = useMySos(profile?.uid); // one SOS shared by every open home screen (src/lib/mySos.js)
   const [loaded, setLoaded] = useState(Boolean(cached));
   const [restored, setRestored] = useState(Boolean(cached)); // saved data read back (so it is not overwritten first)
   const [selectedEmergency, setSelectedEmergency] = useState(EMERGENCY_TYPES[0]);
@@ -86,9 +87,7 @@ export default function ResidentDashboard() {
       const [mySos, household, map] = await Promise.all([getMySos(), getHouseholdStatus(), getPublicMap()]);
       // An SOS still waiting on the hall laptop is not on the website yet: keep showing it
       // until the hub says it was uploaded (or 6 hours pass).
-      setSos((cur) => (cur?.via_hub && cur.status === 'active' && mySos?.status !== 'active'
-        && !(mySos && new Date(mySos.created_at) >= new Date(cur.created_at))
-        && (cur.hub_status ?? 'queued') === 'queued' && Date.now() - new Date(cur.created_at).getTime() < 6 * 3600e3 ? cur : mySos));
+      setSos((cur) => sosAfterWebsite(cur, mySos));
       // [BLE-AWAKE] Closed on the website: Bluetooth stops sending it and the screen may turn off again.
       if (mySos && mySos.status !== 'active') finishOwnBleSos(mySos.created_at);
       setPeople(household?.people || []);
@@ -106,7 +105,7 @@ export default function ResidentDashboard() {
       // button is there. An SOS then goes through the barangay WiFi hub.
       setLoaded(true);
     }
-  }, [profile?.resident?.barangay_id]);
+  }, [profile?.resident?.barangay_id, setSos]);
 
   useEffect(() => {
     if (!loaded || !restored || !profile?.uid) return;
@@ -153,14 +152,17 @@ export default function ResidentDashboard() {
     let stop = false;
     const ask = () => getHubSosStatus(hubSosId).then((data) => {
       if (stop) return;
-      if (data.hall?.status === 'rescued') finishOwnBleSos(); // [BLE-AWAKE] the hall closed it
-      setSos((cur) => (cur && cur.hub_sos_id === hubSosId
-        ? { ...cur, hall: data.hall || null, hub_status: data.status, hub_team: data.team || null } : cur));
+      // [HOW] The SOS ends by itself: once the hall says rescued or brought to a center, it becomes "LAST SOS" and SEND SOS is back.
+      const done = hallSaysDone(data);
+      if (done) finishOwnBleSos(); // [BLE-AWAKE] the hall closed it
+      setSos((cur) => (cur && cur.hub_sos_id === hubSosId && cur.status === 'active'
+        ? { ...cur, hall: data.hall || null, hub_status: data.status, hub_team: data.team || null,
+            ...(done ? { status: 'resolved', app_status: 'RESOLVED' } : {}) } : cur));
     }).catch(() => {});
     ask();
     const timer = setInterval(ask, 10000);
     return () => { stop = true; clearInterval(timer); };
-  }, [hubSosId]);
+  }, [hubSosId, setSos]);
 
   // SOS sent over Bluetooth: how many nearby phones heard it, whether one delivered it, and
   // [BLE-STATUS] which rescuer accepted it over Bluetooth (accepted / on scene / rescued).
@@ -178,7 +180,7 @@ export default function ResidentDashboard() {
             ...(rescued ? { status: 'resolved', app_status: 'RESOLVED' } : {}) } : cur));
       if (rescued) finishOwnBleSos();
     });
-  }, [bleId]);
+  }, [bleId, setSos]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -193,6 +195,7 @@ export default function ResidentDashboard() {
   const sosTotal = 1 + sosWith.length + sosOthers;
   const handleTriggerSOS = () => { setSosWith(householdMembers.filter((m) => !m.missing).map((m) => m.member_id)); setSosOthers(0); setConfirmVisible(true); };
 
+  // [HOW] Offline SOS (fallback): tries 1) internet, 2) the hall laptop over WiFi, 3) Bluetooth through nearby phones. The first one that works is used.
   const sendSos = async () => {
     setConfirmVisible(false);
     setBusy(true);
@@ -296,11 +299,17 @@ Bluetooth: ${bleError.message}`);
       } catch (e) {
         if (!isNoConnection(e)) throw e;
         // No internet: cancel through the barangay WiFi hub, which tells the website when internet returns.
+        let answer;
         try {
-          await sendCancelToHub({ profile, reason, alertId: sos?.alert_id, sosId: sos?.hub_sos_id });
+          answer = await sendCancelToHub({ profile, reason, alertId: sos?.alert_id, sosId: sos?.hub_sos_id });
         } catch (hubError) {
           throw new Error(`No internet, and the barangay WiFi hub was not reached either.
 ${hubError.message}`);
+        }
+        if (answer?.already_rescued) { // the rescue was finished a moment ago: it stays on record
+          setSos({ ...sos, status: 'resolved', app_status: 'RESOLVED' });
+          Alert.alert('Nothing to cancel ✅', 'The barangay hall already marked you rescued, so this SOS is finished.');
+          return;
         }
         setSos({ ...sos, status: 'cancelled', app_status: 'CANCELLED', cancel_reason: reason });
         Alert.alert('SOS canceled ✅', 'There is no internet, so the barangay hall was told over its WiFi. The responders get it as soon as the internet is back.');
@@ -431,6 +440,9 @@ ${hubError.message}`);
                   <Text style={styles.val}>
                     {sos.app_status === 'EVACUATED' ? `Household admitted to ${sos.shelter}.`
                       : sos.ble_rescuer?.code === 3 ? `Rescuer ${sos.ble_rescuer.name} marked you rescued.` // [BLE-STATUS]
+                      : sos.hub_team?.status === 'brought' ? `${sos.hub_team.team || 'A rescue team'} brought you to ${sos.hub_team.center || 'an evacuation center'}.`
+                      : sos.hub_team?.status === 'rescued' ? `${sos.hub_team.team || 'A rescue team'} marked you rescued.`
+                      : sos.hall?.status === 'rescued' ? 'The barangay hall marked you rescued.'
                       : 'Rescue completed and closed by the responders.'}
                   </Text>
                 </View>

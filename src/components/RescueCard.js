@@ -22,6 +22,7 @@ const RESOLVED_REASONS = ['Safe, staying home', 'Went to relatives', 'Brought to
 const isNetworkError = (e) => /network|fetch|timeout|offline|failed to fetch/i.test(String(e?.message || e));
 const minutes = (sec) => (sec == null ? '' : `${Math.max(1, Math.round(sec / 60))} min`);
 
+// [HOW] Rescue steps: 1) Accept & go, 2) I'm with them, 3) take to a center or resolved there, 4) Arrived at center. The resident's phone shows when the rescuer is on the way and has arrived.
 export default function RescueCard({ res, unitPos, compact, onCompact, onTarget, onClosed, onBackup }) {
   const ticketId = res.ticketId;
   const [mission, setMission] = useState(null);

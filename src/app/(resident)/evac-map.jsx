@@ -11,9 +11,12 @@ import { HAZARD_OPTIONS } from '../../constants/options';
 import { FONT_SIZES, FONT_WEIGHTS } from '../../constants/typography';
 import { getMyHazardReports, getNearbyHazards, getPublicMap, reportHazard, subscribe, withdrawMyHazard } from '../../services/api';
 import { getCurrentCoords, distanceMeters, watchCoords } from '../../lib/location';
+import { isNoConnection } from '../../lib/localHub';
 import { toMapDisaster, toMapHazard, toMapShelter } from '../../lib/mapData';
 import { useActiveDisasters } from '../../components/DisasterBanner';
 import { useMyRescue, centerTargetOf, RescueStatusCard } from '../../components/RescueWatcher';
+import * as Network from 'expo-network';
+import { getOfflineMapInfo } from '../../services/tileDownloader';
 import { getDemoSpot, getSharedLocation, setDemoSpot, setSharedLocation } from '../../lib/sharedLocation';
 
 // Cordova town center, used only when the account has no saved home location.
@@ -79,9 +82,18 @@ export default function ResidentEvacMapScreen() {
   const distFromHome = distanceMeters(userGpsCoords, homeCoords) || 0;
   const isDisplaced = distFromHome > 35;
 
+  // [HOW] No internet: the map uses the street pictures saved on this phone (Profile, Offline map).
+  const [savedMap, setSavedMap] = useState(false);
+  const [noInternet, setNoInternet] = useState(false);
+  useEffect(() => {
+    getOfflineMapInfo().then((info) => setSavedMap(Boolean(info)));
+    Network.getNetworkStateAsync().then((net) => { if (net.isInternetReachable === false) setNoInternet(true); }).catch(() => {});
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const map = await getPublicMap();
+      setNoInternet(false);
       setHazards((map?.hazards || []).map(toMapHazard));
       setShelters((map?.centers || []).map(toMapShelter));
       // This resident's own reports stay on the map until they are closed, even after leaving the screen.
@@ -92,8 +104,9 @@ export default function ResidentEvacMapScreen() {
       if (own) {
         setMyReports(own.filter((h) => ['unverified', 'under_review', 'confirmed'].includes(h.status)).map(toMapHazard));
       }
-    } catch {
+    } catch (e) {
       // Keep what is already on the map when offline.
+      if (isNoConnection(e)) setNoInternet(true);
     }
   }, []);
 
@@ -247,6 +260,10 @@ export default function ResidentEvacMapScreen() {
 
       <RescueStatusCard mission={rescue.mission} online={rescue.online} style={{ marginHorizontal: 10, marginTop: 6 }} />
 
+      {noInternet && !savedMap && (
+        <Text style={styles.mapHint}>No internet, so the streets are blank. Save the map in Profile the next time you are online.</Text>
+      )}
+
       {isSettingSimGps && (
         <View style={[styles.dropBanner, { backgroundColor: '#1E3A8A' }]}>
           <Text style={styles.dropText}>🕹️ DEMO: TAP MAP TO SET YOUR LOCATION</Text>
@@ -267,6 +284,7 @@ export default function ResidentEvacMapScreen() {
 
       <OfflineMap
         role="resident"
+        isOffline={savedMap && noInternet}
         residents={myHousehold}
         hazards={shownHazards}
         shelters={shelters}
@@ -425,6 +443,7 @@ const styles = StyleSheet.create({
   badgeGpsText: { fontSize: FONT_SIZES.tiny, fontWeight: FONT_WEIGHTS.extraBold, color: '#15803D' },
   legendBar: { flexDirection: 'row', justifyContent: 'space-around', backgroundColor: '#EFF6FF', paddingVertical: 6, borderBottomWidth: 1, borderColor: '#BFDBFE' },
   legendText: { fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.extraBold, color: '#1E3A8A' },
+  mapHint: { fontSize: FONT_SIZES.tiny, color: '#92400E', backgroundColor: '#FEF3C7', paddingHorizontal: 14, paddingVertical: 6 },
   dropBanner: { backgroundColor: '#DC2626', flexDirection: 'row', justifyContent: 'space-between', padding: 8 },
   dropText: { color: '#FFF', fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.extraBold, flex: 1, paddingRight: 8 },
   dropCancel: { color: '#FEE2E2', fontSize: FONT_SIZES.caption, fontWeight: FONT_WEIGHTS.extraBold },

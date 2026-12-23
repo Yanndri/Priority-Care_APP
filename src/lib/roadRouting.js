@@ -9,6 +9,7 @@ const TIMEOUT_MS = 8000;
 
 // from: { lat, lng }; centers: [{ center_id, latitude, longitude, ... }]
 // Returns { byRoad: boolean, centers: [{ ...center, road_m, road_s, straight_m }] } nearest first.
+// [HOW] Nearest center by road: asks OSRM (free router that uses OpenStreetMap roads). With no internet it uses the straight-line distance.
 export async function rankCentersByRoad(from, centers) {
   const list = centers
     .filter((c) => c.latitude != null && c.longitude != null)

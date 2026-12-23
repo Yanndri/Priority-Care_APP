@@ -200,6 +200,7 @@ function buildState(feed, barangays, reporters, savedAt, fromCache, unverifiedUi
   };
 }
 
+// [HOW] Rescuer's list with no signal: the last copy is saved on the phone and shown with its time. Online it refreshes on every change and every 20 s.
 export function useRescuerFeed({ pollMs = 20000 } = {}) {
   const [state, setState] = useState({
     loading: true, error: null, me: null, incidents: [], hazards: [], centers: [], events: [], barangayNames: {}, syncedAt: null, fromCache: false,

@@ -23,6 +23,7 @@ let memory = null; // { owner, saved_at, towns, residents, byUid }
 const ageOf = (birthdate) => (birthdate ? (Date.now() - new Date(birthdate).getTime()) / (365.25 * 864e5) : 0);
 
 // [BLE-QUEUE] Same VPI formula as the rest of the app (src/utils/vpi.js), from the saved list.
+// [HOW] Which SOS comes first in the rescuer's Nearby list: the highest priority score (VPI), worked out on the phone with no internet.
 export function rosterVpi(r) {
   const people = [{ mobility: r.mobility, age_group: ageOf(r.birthdate) >= 60 ? 'senior' : 'adult', is_pregnant: r.is_pregnant }, ...(r.people || [])];
   const count = (fn) => people.filter(fn).length;
