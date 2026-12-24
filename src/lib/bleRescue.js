@@ -25,7 +25,10 @@ const ageOf = (birthdate) => (birthdate ? (Date.now() - new Date(birthdate).getT
 // [BLE-QUEUE] Same VPI formula as the rest of the app (src/utils/vpi.js), from the saved list.
 // [HOW] Which SOS comes first in the rescuer's Nearby list: the highest priority score (VPI), worked out on the phone with no internet.
 export function rosterVpi(r) {
-  const people = [{ mobility: r.mobility, age_group: ageOf(r.birthdate) >= 60 ? 'senior' : 'adult', is_pregnant: r.is_pregnant }, ...(r.people || [])];
+  return householdVpi([{ mobility: r.mobility, age_group: ageOf(r.birthdate) >= 60 ? 'senior' : 'adult', is_pregnant: r.is_pregnant }, ...(r.people || [])], r.house_type);
+}
+// people: everyone in the household, [{ mobility, age_group, is_pregnant }]. Also used for Hall SOS (src/lib/hallSos.js).
+export function householdVpi(people, houseType) {
   const count = (fn) => people.filter(fn).length;
   return calculateVPI({
     nonAmbulatoryCount: count((p) => ['bedridden', 'wheelchair', 'non_ambulatory'].includes(p.mobility)),
@@ -33,7 +36,7 @@ export function rosterVpi(r) {
     childrenCount: count((p) => ['infant', 'child'].includes(p.age_group)),
     seniorsCount: count((p) => p.age_group === 'senior'),
     pregnantCount: count((p) => p.is_pregnant),
-    houseType: r.house_type || 'concrete',
+    houseType: houseType || 'concrete',
   });
 }
 // [BLE-QUEUE] Not on the saved list: a rough VPI from the needs the resident's phone sent ([BLE-INFO]).

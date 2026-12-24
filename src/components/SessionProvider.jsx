@@ -12,6 +12,7 @@ import { supabase } from '../lib/supabase';
 import { getMyProfile, onLiveSignal } from '../services/api';
 import { wipeRoster } from '../lib/bleRescue';
 import { forgetBleNearby } from '../lib/bleRelay';
+import { wipeHallCode } from '../lib/hallConnect';
 
 const PROFILE_KEY = 'pc.profile.v1';
 const RETRY_MS = 30000;
@@ -34,9 +35,9 @@ async function readSavedProfile(uid) {
 }
 const saveProfile = (p) => AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(p)).catch(() => {});
 // Signing out also removes what a rescuer phone saved for Bluetooth SOS: the town's resident list
-// [BLE-ROSTER] and the list of SOS it heard [BLE-NEARBY] (both have names).
+// [BLE-ROSTER], the list of SOS it heard [BLE-NEARBY] (both have names), and the hall code [HALL-CODE].
 const forgetProfile = () => Promise.all([
-  AsyncStorage.removeItem(PROFILE_KEY).catch(() => {}), wipeRoster(), forgetBleNearby(),
+  AsyncStorage.removeItem(PROFILE_KEY).catch(() => {}), wipeRoster(), forgetBleNearby(), wipeHallCode(),
 ]);
 
 export function SessionProvider({ children }) {

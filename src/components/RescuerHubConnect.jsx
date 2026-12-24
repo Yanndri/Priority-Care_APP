@@ -1,11 +1,10 @@
 // Rescuer profile: connect this phone to the barangay hall's WiFi hub (rescuers offline, step 2).
-// The phone finds the hub by itself (or the rescuer types its address), the rescuer taps Connect to hall, and the hall staff press Allow on
-// their laptop. While waiting, this card checks every 5 seconds. See src/lib/localHub.js.
+// On the hall WiFi the phone finds the hub and connects by itself (src/lib/hallConnect.js [HALL-CODE]). This card shows it.
+// If the laptop can't check the phone, the rescuer taps Connect to hall and the staff press Allow. While waiting, it checks every 5 seconds.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
-import Constants from 'expo-constants';
 import HubSetting from './HubSetting';
-import { connectRescuerToHub, getRescuerHubStatus, forgetRescuerHub } from '../lib/localHub';
+import { connectToHall, disconnectFromHall, hallStatus } from '../lib/hallConnect';
 import { FONT_SIZES, FONT_WEIGHTS } from '../constants/typography';
 
 const clock = (ms) => {
@@ -15,7 +14,8 @@ const clock = (ms) => {
 };
 
 const LOOK = {
-  none: { color: '#475569', bg: '#F1F5F9', text: 'Not connected to the hall.' },
+  none: { color: '#475569', bg: '#F1F5F9', text: 'Not connected to the hall. It connects by itself on the hall WiFi.' },
+  off: { color: '#475569', bg: '#F1F5F9', text: 'Disconnected. Tap Connect to hall to come back.' },
   pending: { color: '#B45309', bg: '#FEF3C7', text: '⏳ Waiting for the hall to press Allow on their laptop…' },
   allowed: { color: '#15803D', bg: '#DCFCE7', text: '✅ Connected to the hall' },
   denied: { color: '#B91C1C', bg: '#FEE2E2', text: 'The hall did not allow this phone.' },
@@ -29,38 +29,38 @@ export default function RescuerHubConnect({ profile }) {
   const [error, setError] = useState('');
 
   const refresh = useCallback(async () => {
-    try { setHub(await getRescuerHubStatus(profile)); setError(''); }
+    try { setHub(await hallStatus(profile)); setError(''); }
     catch (e) { setError(e.message); }
   }, [profile]);
 
   useEffect(() => { refresh(); }, [refresh]);
-  // Check again every 5 s while waiting for the hall, every 60 s once allowed.
+  // Check again every 5 s while not connected or waiting for the hall, every 60 s once connected.
   useEffect(() => {
-    if (hub.status !== 'pending' && hub.status !== 'allowed') return undefined;
-    const timer = setInterval(refresh, hub.status === 'pending' ? 5000 : 60000);
+    if (hub.off || !['none', 'pending', 'allowed'].includes(hub.status)) return undefined;
+    const timer = setInterval(refresh, hub.status === 'allowed' ? 60000 : 5000);
     return () => clearInterval(timer);
-  }, [hub.status, refresh]);
+  }, [hub.status, hub.off, refresh]);
 
   const connect = async () => {
     setBusy(true);
     setError('');
     try {
-      setHub(await connectRescuerToHub({ profile, device: Constants.deviceName || 'Rescuer phone' }));
+      setHub(await connectToHall(profile));
     } catch (e) {
       setError(e.message);
     } finally {
       setBusy(false);
     }
   };
-  const disconnect = async () => { await forgetRescuerHub(); setHub({ status: 'none' }); };
+  const disconnect = async () => { await disconnectFromHall(profile); setHub({ status: 'none', off: true }); };
 
-  const look = LOOK[hub.status] || LOOK.none;
+  const look = (hub.off ? LOOK.off : LOOK[hub.status]) || LOOK.none;
   const canConnect = hub.status !== 'pending' && hub.status !== 'allowed';
   return (
     <View style={{ gap: 8 }}>
       <HubSetting
         title="BARANGAY HALL WIFI HUB (OFFLINE)"
-        help="When there is no internet, the hall laptop shares its SOS list with rescuers on its WiFi. The phone finds the hall by itself. Tap Find hall, then connect."
+        help="When there is no internet, the hall laptop shares its SOS list with rescuers on its WiFi. On the hall WiFi, this phone connects by itself."
         onSaved={refresh /* a new address has no connection yet; the same address keeps it */}
       />
       <View style={styles.card}>

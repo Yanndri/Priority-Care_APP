@@ -199,9 +199,10 @@ export async function sendSosToHub({ profile, type, coords, note, headcount, wit
   });
 }
 
-// ---------- Rescuers: "Connect to hall" (rescuers offline, step 2) ----------
-// The hub only lets a rescuer phone in after the hall staff press Allow on the laptop. The hub
-// then recognises the phone by a random token kept here (one per hub address and account).
+// ---------- Rescuers: connect to the hall (rescuers offline, step 2) ----------
+// The hub lets a rescuer phone in when it answers the hub's question with the rescuer's hall code, by itself
+// (src/lib/hallConnect.js [HALL-CODE]), or when the hall staff press Allow on the laptop. The hub then
+// recognises the phone by a random token kept here (one per hub address and account).
 const RESCUER_KEY = 'pc.localHub.rescuer.v1';
 
 async function readRescuerToken(uid) {
@@ -212,15 +213,21 @@ async function readRescuerToken(uid) {
   return { url: await getHubUrl(), token: saved.token };
 }
 
-// profile: the signed-in rescuer. Returns the hub's answer: { status: 'pending', name, team, ... }.
-export async function connectRescuerToHub({ profile, device }) {
-  const url = await getHubUrl({ force: true });
+// profile: the signed-in rescuer. answerWith(question) = the answer made with the rescuer's hall code, or null.
+// auto = the app does this by itself, nobody tapped Connect to hall.
+// Returns the hub's answer: { status: 'allowed' | 'pending', name, team, ... }.
+export async function connectRescuerToHub({ profile, device, answerWith, auto = false }) {
+  const url = auto ? await reachableHub() : await getHubUrl({ force: true });
   if (!url) throw new Error('Could not find the hall hub. Are you on the barangay hall WiFi?');
   if (!profile?.uid) throw new Error('Your account details are not loaded yet.');
+  // An older hub has no question to ask: then the staff press Allow.
+  const question = answerWith ? (await hubFetch(`${url}/api/rescuer/question`, {}, 4000).catch(() => null))?.question : null;
+  const answer = question ? answerWith(question) : null;
+  if (auto && !answer) throw new Error('The hall laptop cannot check this phone by itself yet.');
   const data = await hubFetch(`${url}/api/rescuer/connect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ uid: profile.uid, device: device || '' }),
+    body: JSON.stringify({ uid: profile.uid, device: device || '', ...(answer ? { question, answer } : {}), ...(auto ? { auto } : {}) }),
   });
   await AsyncStorage.setItem(RESCUER_KEY, JSON.stringify({ url, uid: profile.uid, token: data.token }));
   return data;

@@ -1,7 +1,7 @@
 // Hall SOS list (rescuers offline, step 3).
 // When there is no internet, the barangay hall's WiFi hub still has every SOS that phones sent
-// to it. A rescuer phone that the hall allowed (Profile > Connect to hall) sees that list here:
-// who sent it, their household and needs, how far and which way from this phone, and pins on
+// to it. A rescuer phone connects to the hall by itself on its WiFi (src/lib/hallConnect.js) and sees that
+// list here, the most vulnerable household first (src/lib/hallSos.js): who sent it, their household and needs, how far and which way from this phone, and pins on
 // the map saved on this phone (Profile > Offline map). Refreshes every 10 seconds.
 // Steps 4 to 6: a team claims an SOS here (first claim wins), then taps I'm with them, Rescued here
 // or Brought to center. Those three are saved on the phone if the hall can't be reached and sent
@@ -15,9 +15,13 @@ import OfflineMap from '../../components/offlineMap';
 import { useSession } from '../../components/SessionProvider';
 import KeyboardSafe from '../../components/KeyboardSafe';
 import {
-  rescuerHubFetch, getRescuerHubStatus, claimHallSos, giveBackHallSos, sendFieldUpdate, flushFieldUpdates,
+  rescuerHubFetch, claimHallSos, giveBackHallSos, sendFieldUpdate, flushFieldUpdates,
   savedFieldUpdates, sendTeamPosition,
 } from '../../lib/localHub';
+import { hallStatus } from '../../lib/hallConnect';
+import { hallQueue } from '../../lib/hallSos';
+import { loadRoster } from '../../lib/bleRescue';
+import { getVPITheme } from '../../utils/vpi';
 import { watchCoords, distanceMeters, distanceText, formatDistance } from '../../lib/location';
 import { getDemoSpot } from '../../lib/sharedLocation';
 import { getOfflineMapInfo } from '../../services/tileDownloader';
@@ -75,7 +79,7 @@ export default function HallSosScreen() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const status = await getRescuerHubStatus(profile);
+      const status = await hallStatus(profile);
       setHub(status);
       if (status.status !== 'allowed') { setData(null); setError(''); return; }
       // Updates saved while away from the hall WiFi go first, so the list below already has them.
@@ -147,7 +151,9 @@ export default function HallSosScreen() {
     update(s, 'brought', { center_id: c.center_id, center_name: c.name, headcount: n });
   };
 
-  const list = data?.sos || [];
+  const [roster, setRoster] = useState(null); // the saved resident list, for the same score as in Nearby
+  useEffect(() => { loadRoster(profile).then(setRoster).catch(() => {}); }, [profile]);
+  const list = useMemo(() => hallQueue(data?.sos, roster), [data, roster]);
   const pins = useMemo(() => list.filter((s) => s.lat != null).map((s) => ({
     id: s.id, name: s.name, lat: s.lat, lng: s.lng, homeLat: s.home_lat, homeLng: s.home_lng,
     sosActive: true, verificationStatus: 'UNVERIFIED', color: '#DC2626',
@@ -249,7 +255,7 @@ export default function HallSosScreen() {
           <Text style={styles.centerTitle}>This phone is not connected to the hall.</Text>
           <Text style={styles.help}>
             {hub.status === 'pending' ? 'The hall has not pressed Allow yet. Ask the staff at the hall laptop.'
-              : 'On the hall WiFi, open Profile, tap Find hall, then Connect to hall. The staff then press Allow on their laptop.'}
+              : 'Connect to the hall WiFi. This phone then connects to the hall by itself. If it does not, open Profile and tap Connect to hall.'}
           </Text>
           <TouchableOpacity style={styles.primary} onPress={() => router.replace('/(rescuer)/profile')}>
             <Text style={styles.primaryText}>Open Profile</Text>
@@ -300,6 +306,11 @@ export default function HallSosScreen() {
                     <Text style={styles.name}>{s.name}</Text>
                     <Text style={styles.time}>{clock(s.received_ms)} • {ago(s.received_ms)}</Text>
                   </View>
+                  {who.found ? (
+                    <View style={[styles.vpi, { backgroundColor: getVPITheme(s.priority).color }]}>
+                      <Text style={styles.vpiText}>{getVPITheme(s.priority).label} • VPI {s.vpi}</Text>
+                    </View>
+                  ) : null}
                   <Text style={styles.meta}>
                     {TYPE[s.type] || s.type} • {s.headcount ? `${s.headcount} people` : 'headcount not given'}
                     {s.uploaded ? ' • on the website' : ' • not on the website yet'}
@@ -427,6 +438,8 @@ const styles = StyleSheet.create({
   cardSel: { borderColor: '#1E3A8A', borderLeftColor: '#1E3A8A' },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
   name: { fontSize: 15, fontWeight: '900', color: '#0F172A', flex: 1 },
+  vpi: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, marginTop: 4 },
+  vpiText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
   time: { fontSize: 11, color: '#64748B', fontWeight: '700' },
   meta: { fontSize: 12, color: '#475569', fontWeight: '700' },
   dist: { fontSize: 13, color: '#1D4ED8', fontWeight: '900' },

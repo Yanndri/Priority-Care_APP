@@ -1,6 +1,6 @@
 import SosDetails from '../../components/SosDetails';
-import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Vibration } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import BottomNav from '../../components/BottomNav';
@@ -8,7 +8,8 @@ import BleStatusLine from '../../components/BleStatusLine';
 import { useRescuerFeed } from '../../lib/rescuerFeed';
 import { sortResidentsByVPI, getVPITheme } from '../../utils/vpi';
 import { useSession } from '../../components/SessionProvider';
-import { rescuerHubFetch, getRescuerHubStatus, flushFieldUpdates, sendTeamPosition, teamPositionDue } from '../../lib/localHub';
+import { rescuerHubFetch, flushFieldUpdates, sendTeamPosition, teamPositionDue } from '../../lib/localHub';
+import { hallStatus } from '../../lib/hallConnect';
 import { getCurrentCoords } from '../../lib/location';
 import { subscribeBle } from '../../lib/bleRelay';
 
@@ -26,29 +27,25 @@ function useNearbyBleCount() {
 
 // How many SOS the barangay hall's WiFi hub is holding, for the red badge on "Hall SOS", and the
 // SOS the hall gave this phone's team (sent by the hall or claimed), for the blue banner.
-// Only asks when the hall allowed this phone; count is null when there is nothing to show.
+// Connects to the hall by itself on its WiFi [HALL-CODE]; count is null when there is nothing to show.
+// The siren for a new Hall SOS is in src/components/SosAlarm.jsx.
 const TEAM_DONE = ['rescued', 'brought'];
 function useHallSosCount(profile) {
   const [count, setCount] = useState(null);
   const [mine, setMine] = useState([]);
-  const seen = useRef(null); // SOS ids this phone already knew were its team's
   useEffect(() => {
     if (!profile?.uid) return undefined;
     let stop = false;
     const ask = async () => {
       try {
-        const status = await getRescuerHubStatus(profile);
+        const status = await hallStatus(profile);
         if (status.status !== 'allowed') { if (!stop) { setCount(null); setMine([]); } return; }
         await flushFieldUpdates(profile); // updates saved on this phone while away from the hall WiFi
         const data = await rescuerHubFetch(profile, '/api/rescuer/sos');
         if (stop) return;
         const list = data?.sos || [];
         setCount(list.length);
-        const ours = list.filter((s) => s.mine && !TEAM_DONE.includes(s.team?.status));
-        // Buzz when the hall sends this team to an SOS it did not have before (not on the first look).
-        if (seen.current && ours.some((s) => s.team?.by_hall && !seen.current.has(s.id))) Vibration.vibrate([0, 600, 200, 600]);
-        seen.current = new Set(ours.map((s) => s.id));
-        setMine(ours);
+        setMine(list.filter((s) => s.mine && !TEAM_DONE.includes(s.team?.status)));
         // While the team has a Hall SOS, the hall map shows where this phone is (every 30 s at most).
         if (data?.me?.claims > 0 && teamPositionDue()) sendTeamPosition(profile, await getCurrentCoords({ precise: true }));
       } catch {
